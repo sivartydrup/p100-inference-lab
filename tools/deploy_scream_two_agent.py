@@ -101,9 +101,11 @@ def properties(unit,system=False):
 def idle(units):
     assert all(properties(unit)['ActiveState'] in ('inactive','failed') for unit in units), 'Stop inference through the dashboard first; nothing was stopped'
     assert not run('nvidia-smi','--query-compute-apps=pid','--format=csv,noheader,nounits'), 'GPU compute is active; nothing was stopped'
-    rows=run('nvidia-smi','--query-gpu=temperature.gpu,power.limit,memory.free,utilization.gpu','--format=csv,noheader,nounits').splitlines()
+    rows=run('nvidia-smi','--query-gpu=temperature.gpu,power.limit,enforced.power.limit,memory.free,utilization.gpu','--format=csv,noheader,nounits').splitlines()
     values=[[float(v.strip()) for v in row.split(',')] for row in rows]
-    assert len(values)==2 and all(t<60 and p==150 and free>=14000 and util<10 for t,p,free,util in values), 'Wait for cool idle GPUs at 150W'
+    assert len(values)==2 and all(t<60 and free>=14000 and util<10 for t,_,_,free,util in values), 'Wait for both GPUs to cool below 60 C and become idle'
+    caps = {(requested, enforced) for _,requested,enforced,_,_ in values}
+    assert caps in ({(150,150)}, {(200,200)}), 'Expected both P100s to enforce the same configured 150 W or 200 W policy'
     available=next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
     assert available>=8*1024*1024,'Host RAM reserve is unavailable'
 
@@ -251,7 +253,7 @@ def apply(package,manifest_sha,*,simultaneous=False):
             for name in run('docker','ps','--format','{{.Names}}').splitlines() if name!=CONTAINER}
     docker_started=run('systemctl','show','docker.service','-p','ActiveEnterTimestampMonotonic','--value')
     fan_pid=properties('p100-lab-fans.service',True)['MainPID']
-    power_before=run('nvidia-smi','--query-gpu=uuid,power.limit,persistence_mode','--format=csv,noheader')
+    power_before=run('nvidia-smi','--query-gpu=uuid,power.limit,enforced.power.limit,persistence_mode','--format=csv,noheader')
     state_before={unit:properties(unit) for unit in old_units}
     baseline=dict(presets=data(CONTAINER,'/api/models')['presets'],
                   benchmarks=data(CONTAINER,'/api/benchmarks')['items'],
@@ -400,7 +402,7 @@ finally:os.unlink(p)
         assert properties('p100-lab-fans.service',True)['MainPID']==fan_pid
         assert run('systemctl','show','docker.service','-p','ActiveEnterTimestampMonotonic','--value')==docker_started
         assert all(json.loads(run('docker','inspect',name))[0]['State']['StartedAt']==value for name,value in others.items())
-        assert run('nvidia-smi','--query-gpu=uuid,power.limit,persistence_mode','--format=csv,noheader')==power_before
+        assert run('nvidia-smi','--query-gpu=uuid,power.limit,enforced.power.limit,persistence_mode','--format=csv,noheader')==power_before
         assert sha(BASE.read_bytes())==manifest['expected_files'][str(BASE)] and sha(ORIGINAL_512.read_bytes())==manifest['expected_files'][str(ORIGINAL_512)]
         assert sha(history.read_bytes())==history_sha,'Read-only history source changed'
         atomic(MARKER,(manifest['revision']+'\n').encode(),*saved[MARKER][1:])
