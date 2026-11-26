@@ -59,6 +59,8 @@ export function FanMonitoring({ fans, stale, token = '' }: { fans?: Fans; stale:
         {target(fan) && <FanControl channel={fan.channel}
           mode={controls.state?.channels[fan.channel]?.mode ?? fan.pwm_enable}
           pwm={controls.state?.channels[fan.channel]?.pwm ?? fan.pwm}
+          custom={controls.state?.channels[fan.channel]?.custom}
+          customAvailable={controls.state?.custom_available}
           editable={controls.editable} busy={controls.busy} change={controls.change} />}
       </article>)}
     </div>}

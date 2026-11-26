@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from lab import fan_control
 from lab.fan_agent import Controller, Conflict, Hardware, Server
+from lab.fan_curve import FanCurve
 from lab.main import create_app
 from test_engine_control import ADMIN, AUTH, settings
 
@@ -61,6 +62,35 @@ def test_manual_preserves_current_level_and_edits_require_manual():
     hw.values['fan1']['pwm'] = 40  # Full bypasses this stored value.
     assert change(control, mode='manual')['channels']['fan1']['pwm'] == 255
     assert hw.values['fan2']['mode'] == 2
+
+
+def test_custom_starts_on_both_channels_and_manual_takes_over_one_channel():
+    hw = Fixture()
+    temps = [37, 37]
+    points = [(65, 2000), (105, 2900), (160, 4000), (235, 5000), (255, 5000)]
+    curves = {'fan1': FanCurve(points, 105, 3500), 'fan2': FanCurve(points, 65, 3400)}
+    control = Controller(hw, lambda: temps, curves)
+    control.guard()
+    status = control.status()
+    assert status['custom_available']
+    assert all(row['custom'] and row['mode'] == 1 and row['pwm'] == 255
+               for row in status['channels'].values())
+    hw.values['fan1']['pwm'] = 105
+    hw.values['fan2']['pwm'] = 65
+    temps[0] = 72
+    hw.writes.clear()
+    control.guard()
+    assert hw.writes == [('fan1', 'duty', 255)]
+    with pytest.raises(Conflict):
+        change(control, pwm=125)
+    assert not change(control, mode='manual')['channels']['fan1']['custom']
+    assert change(control, pwm=128)['channels']['fan2']['custom']
+    assert change(control, mode='custom')['channels']['fan1']['custom']
+    control.temperatures = lambda: (_ for _ in ()).throw(ValueError('monitoring lost'))
+    control.guard()
+    control.temperatures = lambda: temps
+    control.guard()
+    assert all(not row['custom'] and row['mode'] == 0 for row in control.status()['channels'].values())
 
 
 @pytest.mark.parametrize('invalid', [

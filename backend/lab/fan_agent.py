@@ -17,13 +17,17 @@ import socketserver
 import stat
 import subprocess
 import threading
+import time
 import uuid
+
+from .fan_curve import load_curves
 
 if os.name == 'posix':
     import fcntl
 
 DEVICE = Path('/sys/devices/platform/it87.2624')
 MODES = {'full': 0, 'manual': 1, 'auto': 2}
+CHANNELS = ('fan1', 'fan2')
 
 
 class Conflict(ValueError):
@@ -90,13 +94,21 @@ class Hardware:
             raise RuntimeError('Cannot confirm full-speed fallback')
 
 
-def gpu_temperatures():
-    result = subprocess.run(['/usr/bin/nvidia-smi', '--query-gpu=name,temperature.gpu',
+def gpu_temperatures(identities=None):
+    fields = 'uuid,name,temperature.gpu' if identities is not None else 'name,temperature.gpu'
+    result = subprocess.run(['/usr/bin/nvidia-smi', '--query-gpu=' + fields,
                              '--format=csv,noheader,nounits'], capture_output=True, text=True, timeout=3,
                             env={'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C'})
     if result.returncode or len(result.stdout) > 1024:
         raise ValueError('GPU monitoring unavailable')
     rows = [line.split(',') for line in result.stdout.splitlines()]
+    if identities is not None:
+        if len(rows) != 2 or any(len(row) != 3 for row in rows):
+            raise ValueError('Expected both mapped P100 GPUs')
+        by_uuid = {row[0].strip(): row[1:] for row in rows}
+        if set(by_uuid) != set(identities.values()):
+            raise ValueError('GPU identities changed')
+        rows = [by_uuid[identities[channel]] for channel in CHANNELS]
     if len(rows) != 2 or any(len(row) != 2 or row[0].strip() != 'Tesla P100-PCIE-16GB' for row in rows):
         raise ValueError('Expected both P100 GPUs')
     values = [float(row[1]) for row in rows]
@@ -106,12 +118,16 @@ def gpu_temperatures():
 
 
 class Controller:
-    def __init__(self, hardware, temperatures=gpu_temperatures):
+    def __init__(self, hardware, temperatures=gpu_temperatures, curves=None):
         self.hardware, self.temperatures = hardware, temperatures
         self.lock = threading.Lock()
         self.epoch, self.revision = uuid.uuid4().hex, 0
         self.healthy, self.fault = False, None
         self.stalls = {'fan1': 0, 'fan2': 0}
+        self.curves = curves or {}
+        self.custom = set()
+        self.boot_pending = bool(self.curves)
+        self.lower_after = dict.fromkeys(CHANNELS, 0.0)
 
     @property
     def version(self):
@@ -121,23 +137,65 @@ class Controller:
         try:
             if self.fault and not self.healthy:
                 self.hardware.full()
-            self.temperatures()
+            temperatures = self.temperatures()
             readings = self.hardware.snapshot()
             for channel, reading in readings.items():
                 self.stalls[channel] = self.stalls[channel] + 1 if reading['mode'] == 1 and reading['pwm'] > 0 and reading['rpm'] == 0 else 0
                 if self.stalls[channel] >= 3:
                     raise ValueError('Manual fan rotation lost')
+            if self.boot_pending:
+                for channel in CHANNELS:
+                    self.start_custom(channel)
+                self.boot_pending = False
+            else:
+                for channel, temp in zip(CHANNELS, temperatures, strict=True):
+                    if channel in self.custom:
+                        self.follow_curve(channel, readings[channel], temp)
             self.healthy = True
         except Exception:
             self.healthy = False
+            self.custom.clear()
             self.fault = 'Full-speed fallback: GPU monitoring, temperature or fan feedback check failed.'
             self.hardware.full()
             self.revision += 1
 
     def status(self):
+        readings = self.hardware.snapshot()
+        if self.curves:
+            for channel in CHANNELS:
+                readings[channel]['custom'] = channel in self.custom
         return {'available': self.healthy, 'version': self.version, 'safety_override': self.fault,
                 'cutoff_c': 75, 'controller': 'it8620', 'device': 'it87.2624',
-                'channels': self.hardware.snapshot()}
+                'custom_available': bool(self.curves), 'channels': readings}
+
+    def set_duty(self, channel, duty):
+        self.hardware.write(channel, 'duty', duty)
+        if self.hardware.read(channel, 'duty') != duty:
+            raise ValueError('Output readback mismatch')
+
+    def start_custom(self, channel):
+        if self.hardware.read(channel, 'enable') != 1:
+            self.hardware.write(channel, 'enable', 1)
+        self.set_duty(channel, 255)
+        if self.hardware.read(channel, 'enable') != 1:
+            raise ValueError('Custom mode requires manual PWM')
+        self.lower_after[channel] = 0.0
+        self.custom.add(channel)
+
+    def follow_curve(self, channel, reading, temp):
+        if reading['mode'] != 1:
+            raise ValueError('Custom mode lost manual PWM')
+        now = time.monotonic()
+        current = reading['pwm']
+        desired = self.curves[channel].duty(temp)
+        if desired >= current:
+            self.lower_after[channel] = now + 4
+        elif now < self.lower_after[channel]:
+            return
+        else:
+            desired = max(desired, current - 12)
+        if desired != current:
+            self.set_duty(channel, desired)
 
     def perform(self, operation, change=None):
         if not self.lock.acquire(blocking=False):
@@ -154,17 +212,21 @@ class Controller:
                 raise ValueError('Unapproved channel or unconfirmed change')
             if change['version'] != self.version:
                 raise Conflict('Control state changed; refresh status')
-            if 'mode' in change and (not isinstance(change['mode'], str) or change['mode'] not in MODES):
+            mode = change.get('mode')
+            if 'mode' in change and (not isinstance(mode, str) or
+                                     (mode not in MODES and not (mode == 'custom' and channel in self.curves))):
                 raise ValueError('Unapproved mode')
             if 'pwm' in change and (type(change['pwm']) is not int or not 0 <= change['pwm'] <= 255):
                 raise ValueError('Output must be an integer from 0 to 255')
             self.guard()
             if not self.healthy and change.get('mode') != 'full':
                 raise Conflict('Safety fallback active; refresh status')
-            if 'pwm' in change and self.hardware.read(channel, 'enable') != 1:
+            if 'pwm' in change and (channel in self.custom or self.hardware.read(channel, 'enable') != 1):
                 raise Conflict('Output editing requires Manual mode')
             try:
-                if 'mode' in change:
+                if mode == 'custom':
+                    self.start_custom(channel)
+                elif 'mode' in change:
                     # Full bypasses the duty register; preserve maximum output on
                     # entry to Manual rather than using a stale stored low duty.
                     current = (255 if self.hardware.read(channel, 'enable') == 0
@@ -174,12 +236,12 @@ class Controller:
                         self.hardware.write(channel, 'duty', current)
                     if self.hardware.read(channel, 'enable') != MODES[change['mode']]:
                         raise ValueError('Mode readback mismatch')
+                    self.custom.discard(channel)
                 else:
-                    self.hardware.write(channel, 'duty', change['pwm'])
-                    if self.hardware.read(channel, 'duty') != change['pwm']:
-                        raise ValueError('Output readback mismatch')
+                    self.set_duty(channel, change['pwm'])
             except Exception:
                 self.healthy = False
+                self.custom.clear()
                 self.fault = 'Full-speed fallback: fan write or readback failed.'
                 self.hardware.full()
                 self.revision += 1
@@ -273,6 +335,7 @@ def main():
         raise SystemExit('The fan broker is Ubuntu-only')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--token-file', type=Path)
+    parser.add_argument('--curve-file', type=Path)
     actions = parser.add_mutually_exclusive_group()
     actions.add_argument('--failsafe', action='store_true')
     actions.add_argument('--restore-auto', action='store_true', help='Operator rollback only, after stopping the broker')
@@ -302,7 +365,11 @@ def main():
     key = args.token_file.read_text().strip()
     if not 32 <= len(key) <= 128 or not key.isascii() or not key.isprintable():
         raise SystemExit('Invalid IPC secret')
-    controller = Controller(hardware)
+    if args.curve_file is None:
+        controller = Controller(hardware)
+    else:
+        identities, curves = load_curves(args.curve_file, CHANNELS)
+        controller = Controller(hardware, lambda: gpu_temperatures(identities), curves)
     if any(item['mode'] == 1 for item in hardware.snapshot().values()):
         hardware.full()  # No orphaned manual outputs across broker restarts.
     controller.guard()

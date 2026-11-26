@@ -2,6 +2,8 @@
 
 The optional fan broker adds Full / Auto / Manual switches and live 0–255 output sliders to the **IT8620 it87.2624 fan1/fan2 cards only**. All other controllers and channels remain read-only. This does not identify these channels with physical SYS_FAN2 or SYS_FAN3. Previous pulses established PWM1 → fan1 and PWM2 → fan2 response, but physical header assignments remain unverified. The previous shutdown occurred during PWM4 testing; no control path here probes or writes PWM3–6, loads a driver, changes PWM frequency/polarity, or changes a firmware curve.
 
+With a root-owned `--curve-file`, the broker also offers **Custom** on each fan. The file identifies each fan's GPU by UUID and defines its measured PWM/RPM points, idle PWM and target RPM at 67°C. On the lab server, fan1 follows GPU 0 and fan2 follows GPU 1. Both channels select Custom once valid telemetry is available at broker startup. Each channel uses manual hardware PWM, with its slider locked while Custom is selected. Use Full, Auto or Manual to take over that fan alone. Select Custom again to resume its curve. At 72°C and above the affected fan is commanded to 255/255.
+
 ## Dashboard behavior
 
 - Full writes `pwmN_enable=0`. Auto writes `2`. Manual from Auto reads the current duty, writes enable `1`, then applies that observed duty. Manual from Full starts at 255, preserving maximum output instead of restoring an older stored lower duty.

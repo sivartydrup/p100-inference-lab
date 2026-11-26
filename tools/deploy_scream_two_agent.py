@@ -156,7 +156,9 @@ def engine_snapshot(container,configured,attempts=12):
     return items  # An existing unavailable optional engine must not block adding one.
 
 
-def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=0):
+def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=0,*,profile_dir=None,unit_path=None):
+    profile_dir = PROFILE if profile_dir is None else profile_dir
+    unit_path = UNIT if unit_path is None else unit_path
     """Quarantine only this installer's verified, rolled-back, unused artifact.
 
     No recursive deletion or overwrite; all original bytes/permissions survive.
@@ -170,22 +172,22 @@ def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=
     report=json.loads(record.read_text())
     assert report.get('passed') is False and report.get('rollback_verified') is True,'Recovery requires a verified rollback'
     assert report.get('revision')==evidence['revision'],'Recovery revision changed'
-    assert PROFILE.is_dir() and not PROFILE.is_symlink() and PROFILE.stat().st_uid==owner
-    assert not stat.S_IMODE(PROFILE.stat().st_mode)&0o077,'Failed profile permissions changed'
-    assert PROFILE.resolve().parent==(HOME/'inference').resolve(),'Recovery target escaped inference directory'
-    assert not UNIT.exists() and not UNIT.is_symlink(),'An installed unit already refers to this profile'
-    assert {p.name for p in PROFILE.iterdir()}=={'profile.json','inference-key','logs'},'Unexpected files in failed profile; preserve for review'
+    assert profile_dir.is_dir() and not profile_dir.is_symlink() and profile_dir.stat().st_uid==owner
+    assert not stat.S_IMODE(profile_dir.stat().st_mode)&0o077,'Failed profile permissions changed'
+    assert profile_dir.resolve().parent==(HOME/'inference').resolve(),'Recovery target escaped inference directory'
+    assert not unit_path.exists() and not unit_path.is_symlink(),'An installed unit already refers to this profile'
+    assert {p.name for p in profile_dir.iterdir()}=={'profile.json','inference-key','logs'},'Unexpected files in failed profile; preserve for review'
     for name in ('profile.json','inference-key'):
-        path=PROFILE/name;info=path.lstat()
+        path=profile_dir/name;info=path.lstat()
         assert stat.S_ISREG(info.st_mode) and info.st_uid==owner and not stat.S_IMODE(info.st_mode)&0o077
         assert sha(path.read_bytes())==evidence[name+'_sha256'],'Failed profile changed after diagnostic'
-    logs=PROFILE/'logs'
+    logs=profile_dir/'logs'
     assert logs.is_dir() and not logs.is_symlink() and logs.stat().st_uid==owner and not any(logs.iterdir()),'Failed profile has inference logs; review before recovery'
-    key=(PROFILE/'inference-key').read_text().strip()
-    assert json.loads((PROFILE/'profile.json').read_text())==builder(json.loads(BASE.read_text()),PROFILE,key),'Failed artifact differs from the admitted recipe'
-    destination=PROFILE.with_name(PROFILE.name+'.failed-'+identifier)
+    key=(profile_dir/'inference-key').read_text().strip()
+    assert json.loads((profile_dir/'profile.json').read_text())==builder(json.loads(BASE.read_text()),profile_dir,key),'Failed artifact differs from the admitted recipe'
+    destination=profile_dir.with_name(profile_dir.name+'.failed-'+identifier)
     assert not destination.exists() and not destination.is_symlink(),'Recovery archive already exists'
-    PROFILE.rename(destination)
+    profile_dir.rename(destination)
     return destination
 
 
@@ -213,7 +215,7 @@ def apply(package,manifest_sha,*,simultaneous=False):
     assert not unit_path.exists() and not unit_path.is_symlink(),'Two-agent unit already exists; no existing work will be overwritten'
     recovery=manifest.get('recover_failed_profile')
     if profile_dir.exists() or profile_dir.is_symlink():
-        assert recovery is not None and not simultaneous,'Two-agent profile already exists; review prior deployment before retrying'
+        assert recovery is not None,'Two-agent profile already exists; review prior deployment before retrying'
     lock=os.open('/run/lock/p100-two-agent-deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     identifier=uuid.uuid4().hex[:10]
@@ -315,7 +317,7 @@ finally:os.unlink(p)
         assert {r['id'] for r in data(container,'/api/native-benchmarks')['items']}==baseline['native_ids'],'Native history changed'
         current=data(container,'/api/fan-controls')
         assert current['enabled']==fan_before['enabled']
-        assert {k:v['mode'] for k,v in current['channels'].items()}=={k:v['mode'] for k,v in fan_before['channels'].items()}
+        assert {k:v['mode'] for k,v in current['channels'].items()}=={k:v['mode'] for k,v in fan_before['channels'].items()}, 'Candidate fan modes differ from production'
         assert rpc(container,'/api/engines',auth=False)['status']==401
         assert rpc(container,'/api/engines/'+ENGINE_ID+'/control',method='POST',body={'action':'start'})['status']==403
 
@@ -326,7 +328,9 @@ finally:os.unlink(p)
         for filename,digest in manifest['expected_files'].items():assert sha(Path(filename).read_bytes())==digest,'Deployment changed during build'
         assert all(sha(Path(p).read_bytes())==value for p,value in compose_hashes.items()),'Compose overlay changed during build'
         if profile_dir.exists():
-            archived=preserve_failed_profile(recovery,build_two_agent_profile,identifier)
+            from functools import partial
+            archived=preserve_failed_profile(recovery,partial(build_two_agent_profile,simultaneous=simultaneous),
+                                             identifier,profile_dir=profile_dir,unit_path=unit_path)
             report['preserved_failed_profile']=str(archived)
             print('Preserved failed profile: '+str(archived),flush=True)
         profile_dir.mkdir(mode=0o700);os.chown(profile_dir,1000,1000)

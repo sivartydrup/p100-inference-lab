@@ -11,6 +11,41 @@ const fans = {
   ],
 };
 
+test('Custom mode follows each GPU and can be selected independently', async ({ page }) => {
+  const channels = { fan1: { mode: 1, pwm: 105, rpm: 2900, custom: true },
+    fan2: { mode: 1, pwm: 65, rpm: 2000, custom: false } };
+  const credential = 'curve-control-passphrase-verified';
+  const changes: unknown[] = [];
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const key = request.url().split('/').pop()!;
+    if (key === 'fan-controls') {
+      if (request.method() === 'POST') {
+        expect(request.headers()['x-lab-engine-token']).toBe(credential);
+        changes.push(request.postDataJSON());
+        channels.fan2.custom = true;
+      }
+      return route.fulfill({ json: { enabled: true, available: true, custom_available: true,
+        version: 'a'.repeat(32) + ':' + changes.length, channels } });
+    }
+    await route.fulfill({ json: key === 'system' ? { ...(fixture.system as object), fans } : fixture[key] });
+  });
+  await page.goto('/');
+  await page.getByLabel('Access token').fill(token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByLabel('Fan control token').fill(credential);
+  await page.getByRole('button', { name: 'Unlock fan controls' }).click();
+  const first = page.getByRole('radiogroup', { name: 'fan1 operating mode' });
+  const second = page.getByRole('radiogroup', { name: 'fan2 operating mode' });
+  await expect(first.getByRole('radio', { name: 'Custom' })).toBeChecked();
+  await expect(page.getByRole('slider', { name: 'fan1 output' })).toBeDisabled();
+  await expect(page.getByRole('slider', { name: 'fan2 output' })).toBeEnabled();
+  await second.getByRole('radio', { name: 'Custom' }).click();
+  await expect(second.getByRole('radio', { name: 'Custom' })).toBeChecked();
+  await expect(page.getByRole('slider', { name: 'fan2 output' })).toBeDisabled();
+  expect(changes).toEqual([{ channel: 'fan2', mode: 'custom', version: 'a'.repeat(32) + ':0', confirmed: true }]);
+});
+
 test('fan readings distinguish zero, missing, stale and disappearing channels', async ({ page }) => {
   await page.clock.install();
   let current = fans;
