@@ -120,8 +120,12 @@ with o.open(r,timeout=10) as response:print(response.read().decode())
 
 def replace_module(unit,module,launcher):
     old='-m '+module
-    assert unit.count(old)==1,'Unexpected service launcher; review before deployment'
-    return unit.replace(old,'-I '+str(launcher))
+    if unit.count(old)==1:
+        return unit.replace(old,'-I '+str(launcher))
+    previous = re.compile(r'(?m)^(ExecStart=[^\n]+? -I(?: -I)?) /opt/p100-lab-two-agent-[a-f0-9]{10}/' + re.escape(launcher.name) + r'(?= --config )')
+    rewritten, count = previous.subn(lambda match: match[1] + ' ' + str(launcher), unit)
+    assert count==1,'Unexpected service launcher; review before deployment'
+    return rewritten
 
 
 def configured_python(unit,home='/home/trav'):
@@ -183,11 +187,14 @@ def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=
     return destination
 
 
-def apply(package,manifest_sha):
+def apply(package,manifest_sha,*,simultaneous=False):
     import fcntl
     import grp
     import pwd
     assert os.geteuid()==0,'Operator installation requires sudo'
+    profile_dir = PROFILE.with_name(PROFILE.name + '-simultaneous') if simultaneous else PROFILE
+    unit_path = UNIT.with_name(UNIT.stem + '-simultaneous.service') if simultaneous else UNIT
+    template = 'deploy/' + unit_path.name + '.example'
     assert pwd.getpwnam('trav').pw_uid==1000 and grp.getgrnam('p100-lab-api').gr_gid==10001
     assert not grp.getgrnam('p100-lab-api').gr_mem,'Review API group membership before installation'
     os.umask(0o077)
@@ -201,10 +208,10 @@ def apply(package,manifest_sha):
         assert not p.is_symlink() and sha(p.read_bytes())==digest,'Existing deployment changed; nothing was installed'
     archive=(package/'source.tar').read_bytes()
     assert sha(archive)==manifest['source_sha256'],'Source bundle changed'
-    assert not UNIT.exists() and not UNIT.is_symlink(),'Two-agent unit already exists; no existing work will be overwritten'
+    assert not unit_path.exists() and not unit_path.is_symlink(),'Two-agent unit already exists; no existing work will be overwritten'
     recovery=manifest.get('recover_failed_profile')
-    if PROFILE.exists() or PROFILE.is_symlink():
-        assert recovery is not None,'Two-agent profile already exists; reviewed recovery evidence required'
+    if profile_dir.exists() or profile_dir.is_symlink():
+        assert recovery is not None and not simultaneous,'Two-agent profile already exists; review prior deployment before retrying'
     lock=os.open('/run/lock/p100-two-agent-deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     identifier=uuid.uuid4().hex[:10]
@@ -219,6 +226,12 @@ def apply(package,manifest_sha):
     sys.path.insert(0,str(source/'backend'))
     from lab.adapters import MANAGED_UNITS
     from lab.scream_profiles import build_two_agent_profile,ENGINE_ID,PORT,ALIAS,LABEL,SERVING_PROFILE
+    if simultaneous:
+        from lab.scream_profiles import (
+            SIMULTANEOUS_ENGINE_ID as ENGINE_ID, SIMULTANEOUS_PORT as PORT,
+            SIMULTANEOUS_ALIAS as ALIAS, SIMULTANEOUS_LABEL as LABEL,
+            SIMULTANEOUS_SERVING_PROFILE as SERVING_PROFILE,
+        )
     old_units=[unit for key,unit in MANAGED_UNITS.items() if key!=ENGINE_ID]
     idle(old_units)
     for port in (PORT,):
@@ -310,20 +323,20 @@ finally:os.unlink(p)
         idle(old_units)
         for filename,digest in manifest['expected_files'].items():assert sha(Path(filename).read_bytes())==digest,'Deployment changed during build'
         assert all(sha(Path(p).read_bytes())==value for p,value in compose_hashes.items()),'Compose overlay changed during build'
-        if PROFILE.exists():
+        if profile_dir.exists():
             archived=preserve_failed_profile(recovery,build_two_agent_profile,identifier)
             report['preserved_failed_profile']=str(archived)
             print('Preserved failed profile: '+str(archived),flush=True)
-        PROFILE.mkdir(mode=0o700);os.chown(PROFILE,1000,1000)
-        (PROFILE/'logs').mkdir(mode=0o700);os.chown(PROFILE/'logs',1000,1000)
+        profile_dir.mkdir(mode=0o700);os.chown(profile_dir,1000,1000)
+        (profile_dir/'logs').mkdir(mode=0o700);os.chown(profile_dir/'logs',1000,1000)
         key=secrets.token_urlsafe(48)
-        profile=build_two_agent_profile(json.loads(BASE.read_text()),PROFILE,key)
-        atomic(PROFILE/'profile.json',json.dumps(profile,indent=2).encode(),0o600,1000,1000)
-        atomic(PROFILE/'inference-key',(key+'\n').encode(),0o600,1000,1000)
-        contents=(source/'deploy/p100-lab-scream-two-agent.service.example').read_bytes()
-        atomic(UNIT,contents,0o644,1000,1000);created_unit=True
-        config={**agent_config,ENGINE_ID:dict(unit_file=str(UNIT),unit_sha256=sha(contents),
-            endpoint=f'http://127.0.0.1:{PORT}',upstream_token_file=str(PROFILE/'inference-key'),
+        profile=build_two_agent_profile(json.loads(BASE.read_text()),profile_dir,key,simultaneous=simultaneous)
+        atomic(profile_dir/'profile.json',json.dumps(profile,indent=2).encode(),0o600,1000,1000)
+        atomic(profile_dir/'inference-key',(key+'\n').encode(),0o600,1000,1000)
+        contents=(source/template).read_bytes()
+        atomic(unit_path,contents,0o644,1000,1000);created_unit=True
+        config={**agent_config,ENGINE_ID:dict(unit_file=str(unit_path),unit_sha256=sha(contents),
+            endpoint=f'http://127.0.0.1:{PORT}',upstream_token_file=str(profile_dir/'inference-key'),
             model_label=LABEL,serving_profile=SERVING_PROFILE)}
         new_config=runtime/'agent-config.json';atomic(new_config,json.dumps(config,indent=2).encode(),0o640,0,10001)
         assert {k:v for k,v in json.loads(new_config.read_text()).items() if k!=ENGINE_ID}==agent_config,'Existing admitted configuration changed'
@@ -338,7 +351,7 @@ finally:os.unlink(p)
         new_agent=new_agent.replace(str(config_path),str(new_config))
         new_gateway=replace_module(gateway_text,'lab.inference_gateway',runtime/'gateway.py')
         routes=json.loads(json.dumps(old_routes))
-        routes['upstreams'][ENGINE_ID]=dict(url=f'http://127.0.0.1:{PORT}',key_file=str(PROFILE/'inference-key'))
+        routes['upstreams'][ENGINE_ID]=dict(url=f'http://127.0.0.1:{PORT}',key_file=str(profile_dir/'inference-key'))
         routes['models'][ALIAS]=dict(engine=ENGINE_ID,name=LABEL,context=262144,max_output=8192,reasoning=True,vision=True)
         test_routes=runtime/'gateway-routes.json';atomic(test_routes,json.dumps(routes).encode(),0o600,1000,1000)
         validation=f"import sys,json;sys.path.insert(0,{str(source/'backend')!r});from lab.inference_gateway import Configuration,create_app;create_app(Configuration.model_validate(json.load(open({str(test_routes)!r}))))"
@@ -375,8 +388,8 @@ finally:os.unlink(p)
             except Exception:
                 if attempt==29:raise
                 time.sleep(1)
-        print('Authenticated profile, queued/cache metadata, denied controls and preserved history verified.',flush=True)
-        atomic(overlay,json.dumps({'services':{'lab':{'image':image,'labels':{'p100.lab.two-agent-profile':manifest['revision']}}}},indent=2).encode(),0o644)
+        print('Authenticated profile, slot/cache metadata, denied controls and preserved history verified.',flush=True)
+        atomic(overlay,json.dumps({'services':{'lab':{'image':image,'labels':{'p100.lab.'+ENGINE_ID+'-profile':manifest['revision']}}}},indent=2).encode(),0o644)
         files=[*old_files,str(overlay)]
         run(*compose(files),'config','--quiet')
         idle(old_units)
@@ -392,7 +405,7 @@ finally:os.unlink(p)
         assert sha(history.read_bytes())==history_sha,'Read-only history source changed'
         atomic(MARKER,(manifest['revision']+'\n').encode(),*saved[MARKER][1:])
         report['passed']=True
-        print('Two-agent queued 256K option installed and left stopped. Existing 512K option, tokens, history, fan service and 150W policy preserved.',flush=True)
+        print(f'{LABEL} installed and left stopped.',flush=True)
         print('Private backup/report: '+str(backup),flush=True)
     except BaseException as error:
         import traceback
@@ -401,7 +414,7 @@ finally:os.unlink(p)
         atomic(backup/'failure.txt',diagnostic.encode(),0o600)
         report['error_type']=type(error).__name__
         try:
-            if created_unit:user('/usr/bin/systemctl','--user','stop',UNIT.name)
+            if created_unit:user('/usr/bin/systemctl','--user','stop',unit_path.name)
             if switched:run(*compose(old_files),'up','-d','--no-build','--no-deps','--pull','never','--wait','--wait-timeout','90','lab',timeout=150)
             if changed:
                 for path,value in saved.items():atomic(path,*value)
@@ -409,8 +422,8 @@ finally:os.unlink(p)
                 run('systemctl','restart','p100-lab-engine-agent.service')
                 user('/usr/bin/systemctl','--user','restart','p100-inference-gateway.service')
             if created_unit:
-                assert sha(UNIT.read_bytes())==sha((source/'deploy/p100-lab-scream-two-agent.service.example').read_bytes())
-                UNIT.unlink();user('/usr/bin/systemctl','--user','daemon-reload')
+                assert sha(unit_path.read_bytes())==sha((source/template).read_bytes())
+                unit_path.unlink();user('/usr/bin/systemctl','--user','daemon-reload')
             report['rollback_verified']=not changed or all(p.read_bytes()==value[0] for p,value in saved.items())
             print('Previous dashboard and integration restored; no inference engine was started.',flush=True)
         except Exception:
@@ -426,15 +439,17 @@ finally:os.unlink(p)
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply',action='store_true')
+    parser.add_argument('--simultaneous',action='store_true')
     parser.add_argument('--window-confirmed',action='store_true')
     parser.add_argument('--package',type=Path)
     parser.add_argument('--manifest-sha')
     args=parser.parse_args()
     if not args.apply:
-        print(json.dumps(PLAN,indent=2));return
+        plan = {**PLAN, 'engine': 'scream-two-agent-simultaneous', 'generation_slots': 2} if args.simultaneous else PLAN
+        print(json.dumps(plan,indent=2));return
     if not args.window_confirmed or not args.package or not args.manifest_sha or len(args.manifest_sha)!=64:
         parser.error('Apply requires an explicit idle window, package and reviewed manifest SHA-256')
-    try:apply(args.package.resolve(),args.manifest_sha)
+    try:apply(args.package.resolve(),args.manifest_sha,simultaneous=args.simultaneous)
     except Exception as error:
         detail=str(error) if isinstance(error,(AssertionError,RuntimeError)) else type(error).__name__
         print('Installation refused or stopped: '+detail+'; inspect the private report if created.',flush=True)

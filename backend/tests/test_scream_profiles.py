@@ -3,7 +3,9 @@ import os
 
 import pytest
 
-from lab.scream_profiles import build_two_agent_profile, SERVING_PROFILE, ALIAS
+from lab.scream_profiles import (
+    ALIAS, SERVING_PROFILE, SIMULTANEOUS_ALIAS, SIMULTANEOUS_SERVING_PROFILE, build_two_agent_profile,
+)
 
 
 def base():
@@ -30,6 +32,19 @@ def test_queued_profile_has_tested_values_and_preserves_original_and_artifacts(t
     assert profile['env']['FNX_EXPERT_RAM_GIB']=='34.0' and profile['env']['FNX_PLE_RAM']=='0'
     assert not {'FNX_EXPERT_DYN_GIB','FNX_ROPE_SCALE','FNX_YARN_ORIG_CTX'} & profile['env'].keys()
     assert SERVING_PROFILE['max_output']==8192 and SERVING_PROFILE['generation_slots']==1
+
+
+def test_simultaneous_profile_uses_two_slots_and_a_separate_endpoint(tmp_path):
+    original = base()
+    key = 'new-key-' + 'n' * 40
+    queued = build_two_agent_profile(original, tmp_path / 'queued', key)
+    concurrent = build_two_agent_profile(original, tmp_path / 'simultaneous', key, simultaneous=True)
+    expected_args = queued['args'].copy()
+    expected_args[expected_args.index('--batch') + 1] = '2'
+    assert concurrent['args'] == expected_args
+    assert concurrent['env'] == queued['env']
+    assert concurrent['port'] == 8089 and concurrent['model_name'] == SIMULTANEOUS_ALIAS
+    assert SIMULTANEOUS_SERVING_PROFILE == {**SERVING_PROFILE, 'alias': SIMULTANEOUS_ALIAS, 'generation_slots': 2}
 
 
 @pytest.mark.parametrize('change',['duplicate-context','slots','spec','prefill','same-key'])
