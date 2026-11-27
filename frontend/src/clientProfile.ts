@@ -36,6 +36,14 @@ export function downloadGatewayProfile(profile: ServingProfile, name: string) {
         extraBody: { chat_template_kwargs: { enable_thinking: thinking } } } }) }],
     compat: { streamFirstEventTimeoutMs: 1800000 },
   } } };
+  if (profile.alias === 'scream-flash-next-iq3-s-worker-pool') {
+    const orchestrator = content.providers[provider];
+    const model = orchestrator.models[0];
+    model.name = name + ' (Orchestrator 256K)';
+    content.providers[provider + '-worker'] = { ...orchestrator,
+      models: [{ ...model, name: name + ' (Worker 128K)', contextWindow: 131072 }],
+    };
+  }
   download(JSON.stringify(content, null, 2) + '\n', profile.alias);
 }
 

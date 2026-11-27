@@ -191,13 +191,16 @@ def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=
     return destination
 
 
-def apply(package,manifest_sha,*,simultaneous=False):
+def apply(package,manifest_sha,*,simultaneous=False,worker_pool=False):
     import fcntl
     import grp
     import pwd
     assert os.geteuid()==0,'Operator installation requires sudo'
     profile_dir = PROFILE.with_name(PROFILE.name + '-simultaneous') if simultaneous else PROFILE
     unit_path = UNIT.with_name(UNIT.stem + '-simultaneous.service') if simultaneous else UNIT
+    if worker_pool:
+        profile_dir = PROFILE.with_name('scream-flash-next-worker-pool')
+        unit_path = UNIT.with_name('p100-lab-scream-worker-pool.service')
     template = 'deploy/' + unit_path.name + '.example'
     assert pwd.getpwnam('trav').pw_uid==1000 and grp.getgrnam('p100-lab-api').gr_gid==10001
     assert not grp.getgrnam('p100-lab-api').gr_mem,'Review API group membership before installation'
@@ -235,6 +238,12 @@ def apply(package,manifest_sha,*,simultaneous=False):
             SIMULTANEOUS_ENGINE_ID as ENGINE_ID, SIMULTANEOUS_PORT as PORT,
             SIMULTANEOUS_ALIAS as ALIAS, SIMULTANEOUS_LABEL as LABEL,
             SIMULTANEOUS_SERVING_PROFILE as SERVING_PROFILE,
+        )
+    if worker_pool:
+        from lab.scream_profiles import (
+            WORKER_POOL_ENGINE_ID as ENGINE_ID, WORKER_POOL_PORT as PORT,
+            WORKER_POOL_ALIAS as ALIAS, WORKER_POOL_LABEL as LABEL,
+            WORKER_POOL_SERVING_PROFILE as SERVING_PROFILE,
         )
     old_units=[unit for key,unit in MANAGED_UNITS.items() if key!=ENGINE_ID]
     idle(old_units)
@@ -329,14 +338,14 @@ finally:os.unlink(p)
         assert all(sha(Path(p).read_bytes())==value for p,value in compose_hashes.items()),'Compose overlay changed during build'
         if profile_dir.exists():
             from functools import partial
-            archived=preserve_failed_profile(recovery,partial(build_two_agent_profile,simultaneous=simultaneous),
+            archived=preserve_failed_profile(recovery,partial(build_two_agent_profile,simultaneous=simultaneous,worker_pool=worker_pool),
                                              identifier,profile_dir=profile_dir,unit_path=unit_path)
             report['preserved_failed_profile']=str(archived)
             print('Preserved failed profile: '+str(archived),flush=True)
         profile_dir.mkdir(mode=0o700);os.chown(profile_dir,1000,1000)
         (profile_dir/'logs').mkdir(mode=0o700);os.chown(profile_dir/'logs',1000,1000)
         key=secrets.token_urlsafe(48)
-        profile=build_two_agent_profile(json.loads(BASE.read_text()),profile_dir,key,simultaneous=simultaneous)
+        profile=build_two_agent_profile(json.loads(BASE.read_text()),profile_dir,key,simultaneous=simultaneous,worker_pool=worker_pool)
         atomic(profile_dir/'profile.json',json.dumps(profile,indent=2).encode(),0o600,1000,1000)
         atomic(profile_dir/'inference-key',(key+'\n').encode(),0o600,1000,1000)
         contents=(source/template).read_bytes()
@@ -445,17 +454,21 @@ finally:os.unlink(p)
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply',action='store_true')
-    parser.add_argument('--simultaneous',action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--simultaneous',action='store_true')
+    modes.add_argument('--worker-pool',action='store_true')
     parser.add_argument('--window-confirmed',action='store_true')
     parser.add_argument('--package',type=Path)
     parser.add_argument('--manifest-sha')
     args=parser.parse_args()
     if not args.apply:
         plan = {**PLAN, 'engine': 'scream-two-agent-simultaneous', 'generation_slots': 2} if args.simultaneous else PLAN
+        if args.worker_pool:
+            plan = {**PLAN, 'engine': 'scream-worker-pool', 'generation_slots': 4, 'conversation_cache_mib': 24576}
         print(json.dumps(plan,indent=2));return
     if not args.window_confirmed or not args.package or not args.manifest_sha or len(args.manifest_sha)!=64:
         parser.error('Apply requires an explicit idle window, package and reviewed manifest SHA-256')
-    try:apply(args.package.resolve(),args.manifest_sha,simultaneous=args.simultaneous)
+    try:apply(args.package.resolve(),args.manifest_sha,simultaneous=args.simultaneous,worker_pool=args.worker_pool)
     except Exception as error:
         detail=str(error) if isinstance(error,(AssertionError,RuntimeError)) else type(error).__name__
         print('Installation refused or stopped: '+detail+'; inspect the private report if created.',flush=True)

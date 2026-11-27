@@ -47,6 +47,16 @@ def test_simultaneous_profile_uses_two_slots_and_a_separate_endpoint(tmp_path):
     assert SIMULTANEOUS_SERVING_PROFILE == {**SERVING_PROFILE, 'alias': SIMULTANEOUS_ALIAS, 'generation_slots': 2}
 
 
+def test_worker_pool_profile_matches_the_cache_rotation(tmp_path):
+    from lab.scream_profiles import WORKER_POOL_SERVING_PROFILE
+
+    profile = build_two_agent_profile(base(), tmp_path, 'new-key-'+'n'*40, worker_pool=True)
+    for flag, value in [('--batch', '4'), ('--max-context', '262144'), ('--conversation-cache-mib', '24576')]:
+        assert profile['args'][profile['args'].index(flag)+1] == value
+    assert profile['model_name'] == WORKER_POOL_SERVING_PROFILE['alias']
+    assert profile['port'] == 8091
+
+
 @pytest.mark.parametrize('change',['duplicate-context','slots','spec','prefill','same-key'])
 def test_conflicting_or_untested_base_refused(tmp_path,change):
     original=base(); key='new-key-'+'n'*40

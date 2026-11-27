@@ -8,6 +8,7 @@ export const engineNames: Record<string, string> = {
   'scream-512k': 'Scream P100 512K',
   'scream-two-agent': 'Scream P100 Two Agents (Queued 256K)',
   'scream-two-agent-simultaneous': 'Scream P100 Two Agents (Simultaneous 256K)',
+  'scream-worker-pool': 'Scream P100 Orchestrator + Worker Pool',
   inkling: 'Inkling 2 Mini',
 };
 

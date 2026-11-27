@@ -20,13 +20,28 @@ SIMULTANEOUS_PORT = 8089
 SIMULTANEOUS_LABEL = 'Flash Next Two Agents — Simultaneous 256K'
 SIMULTANEOUS_SERVING_PROFILE = {**SERVING_PROFILE, 'alias': SIMULTANEOUS_ALIAS, 'generation_slots': 2}
 
+WORKER_POOL_ENGINE_ID = 'scream-worker-pool'
+WORKER_POOL_ALIAS = 'scream-flash-next-iq3-s-worker-pool'
+WORKER_POOL_PORT = 8091
+WORKER_POOL_LABEL = 'Flash Next Orchestrator + Worker Pool'
+WORKER_POOL_SERVING_PROFILE = {**SERVING_PROFILE, 'alias': WORKER_POOL_ALIAS, 'generation_slots': 4,
+                              'conversation_cache_mib': 24576}
 
-def build_two_agent_profile(base, destination, key, *, simultaneous=False):
+
+def build_two_agent_profile(base, destination, key, *, simultaneous=False, worker_pool=False):
     """Derive a distinct private profile without modifying its admitted base."""
     if not isinstance(key, str) or not 32 <= len(key) <= 512 or any(c.isspace() for c in key) or key == base.get('api_key'):
         raise ValueError('Use a distinct private upstream key')
     if not Path(destination).is_absolute():
         raise ValueError('Profile directory must be absolute')
+    if simultaneous and worker_pool:
+        raise ValueError('Choose one Scream scheduling profile')
+    if worker_pool:
+        serving, port = WORKER_POOL_SERVING_PROFILE, WORKER_POOL_PORT
+    elif simultaneous:
+        serving, port = SIMULTANEOUS_SERVING_PROFILE, SIMULTANEOUS_PORT
+    else:
+        serving, port = SERVING_PROFILE, PORT
     cfg = copy.deepcopy(base)
     args = cfg['args']
     if not isinstance(args, list) or '--slots' in args or '--batch-groups' in args:
@@ -34,7 +49,8 @@ def build_two_agent_profile(base, destination, key, *, simultaneous=False):
     for name, value in [('--spec', 4), ('--lookup', 15)]:
         if args.count(name) != 1 or args.index(name)+1 >= len(args) or str(args[args.index(name)+1]) != str(value):
             raise ValueError('The admitted base differs from the tested speculation recipe')
-    for name, value in [('--batch', 2 if simultaneous else 1), ('--max-context', 262144), ('--conversation-cache-mib', 12288)]:
+    for name, value in [('--batch', serving['generation_slots']), ('--max-context', serving['context']),
+                        ('--conversation-cache-mib', serving['conversation_cache_mib'])]:
         if args.count(name) != 1 or args.index(name)+1 >= len(args):
             raise ValueError('Expected one '+name+' value')
         args[args.index(name)+1] = str(value)
@@ -46,7 +62,6 @@ def build_two_agent_profile(base, destination, key, *, simultaneous=False):
     env.update(FNX_EXPERT_RAM_GIB='34.0', FNX_PLE_RAM='0')
     for name in ('FNX_EXPERT_DYN_GIB', 'FNX_ROPE_SCALE', 'FNX_YARN_ORIG_CTX'):
         env.pop(name, None)
-    cfg.update(model_name=SIMULTANEOUS_ALIAS if simultaneous else ALIAS,
-               port=SIMULTANEOUS_PORT if simultaneous else PORT, api_key=key,
+    cfg.update(model_name=serving['alias'], port=port, api_key=key,
                log=str(Path(destination)/'logs/engine.log'))
     return cfg
