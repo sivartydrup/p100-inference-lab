@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .adapters import ENGINE_IDS, MANAGED_UNITS, NativeAdapter, inventory
 from .telemetry import sample
 from .telemetry_stream import TelemetryHub, TelemetryUnavailable
+from .inference_telemetry import read_snapshot as read_inference_snapshot
 from . import jobs
 from . import native_store
 from .native_config import NativeError
@@ -54,6 +55,7 @@ def create_app(config=None):
     engine_token = config.get('engine_control_token', Path(control_file).read_text().strip() if control_file else '')
     controls = config.get('engine_controls', os.getenv('LAB_ENABLE_ENGINE_CONTROL', 'false').lower() == 'true')
     agent_configured = bool(agent_socket and len(ipc_token) >= 32)
+    inference_telemetry_file = config.get('inference_telemetry_file', os.getenv('LAB_INFERENCE_TELEMETRY_FILE'))
     fan_socket = config.get('fan_socket', os.getenv('LAB_FAN_AGENT_SOCKET'))
     fan_file = os.getenv('LAB_FAN_AGENT_TOKEN_FILE')
     fan_token = config.get('fan_ipc_token', Path(fan_file).read_text().strip() if fan_file else '')
@@ -197,7 +199,8 @@ def create_app(config=None):
     def engines():
         items = [engine_status(engine) if agent_configured and engine in MANAGED_UNITS
                  else NativeAdapter(engine).status() for engine in ENGINE_IDS]
-        return {"items": items, "controls_enabled": controls}
+        return {"items": items, "controls_enabled": controls,
+                "requests": read_inference_snapshot(inference_telemetry_file)}
 
     def authorize_engine(engine, x_lab_engine_token):
         if engine not in MANAGED_UNITS or not controls or not agent_configured:

@@ -70,10 +70,15 @@ def test_unknown_operations_modified_unit_and_dropins_refused(controller):
 
 
 def test_live_model_is_reported_only_when_ready(controller):
+    details = {'default_generation_settings': {'n_ctx': 8192, 'params': {'temperature': 0.5,
+                                                                        'api_key': 'never-returned'}},
+               'total_slots': 1, 'model_path': '/private/model.gguf'}
     with (patch.object(controller, 'run', return_value=properties(controller, ActiveState='active')),
-          patch.object(controller, 'upstream', side_effect=[{'status': 'ok'}, {'data': [{'id': '/private/model.gguf'}]}])):
+          patch.object(controller, 'upstream',
+                       side_effect=[{'status': 'ok'}, {'data': [{'id': '/private/model.gguf'}]}, details])):
         status = controller.perform('status')
     assert status['ready'] and status['model'] == 'model.gguf' and status['boot_enabled']
+    assert status['runtime'] == {'context': 8192, 'temperature': 0.5, 'total_slots': 1}
     with (patch.object(controller, 'run', return_value=properties(controller, ActiveState='active')),
           patch.object(controller, 'upstream', side_effect=OSError)):
         status = controller.perform('status')

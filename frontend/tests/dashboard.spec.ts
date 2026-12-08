@@ -1,6 +1,39 @@
 import { test, expect } from "@playwright/test";
 import { token, fixture } from "./fixtures";
 
+test("inference activity appears above GPU health with loaded model and request metrics", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route("**/api/**", async (route) => {
+    const endpoint = route.request().url().split("/").pop()!;
+    await route.fulfill({ json: endpoint === "engines" ? {
+      controls_enabled: false,
+      items: [{ id: "kmic", state: "active", ready: true, model: "loaded-model", unit: "kmic.service",
+        note: "", controls_available: false, runtime: { context: 8192, temperature: 0.5 } }],
+      requests: { state: "live", active_count: 1, active: [{
+        id: 1, engine: "kmic", model: "loaded-model", started_at: 1796600000, status: "awaiting_output",
+      }], recent: [{
+        id: 2, engine: "kmic", model: "loaded-model", started_at: 1796599990, status: "completed",
+        prompt_tokens: 32, completion_tokens: 0, prefill_tokens_per_second: 200,
+        generation_tokens_per_second: null, first_output_ms: 40, duration_ms: 80,
+      }] },
+    } : fixture[endpoint] });
+  });
+  await page.goto("/");
+  await page.getByLabel("Access token").fill(token);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  const inference = page.getByRole("region", { name: "Inference activity" });
+  await expect(inference.getByRole("heading", { name: "loaded-model" })).toBeVisible();
+  await expect(inference.getByText("8,192 tokens")).toBeVisible();
+  await expect(inference.getByText("1 in flight")).toBeVisible();
+  await expect(inference.getByText("Awaiting output")).toBeVisible();
+  const complete = inference.getByRole("row").filter({ hasText: "Completed" });
+  await expect(complete.getByRole("cell", { name: "200", exact: true })).toBeVisible();
+  await expect(complete.getByRole("cell", { name: "0", exact: true })).toBeVisible();
+  expect(await inference.evaluate(element => element.nextElementSibling?.querySelector("h2")?.textContent))
+    .toBe("GPU health");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("authentication, monitoring, disabled controls and token clearing", async ({
   page,
 }) => {

@@ -2,9 +2,11 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from contextlib import suppress
 import hmac
 import ipaddress
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,6 +19,9 @@ import uvicorn
 
 from .adapters import ENGINE_IDS
 from .engine_agent import secret
+from .inference_telemetry import RequestTelemetry, ResponseObserver, publish
+
+logger = logging.getLogger(__name__)
 
 class Upstream(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -57,7 +62,7 @@ def error(status, message, code):
                                    else 'server_error', 'code': code}}, status_code=status)
 
 
-def create_app(config, *, transport=None):
+def create_app(config, *, transport=None, telemetry_file=None):
     key = secret(config.key_file).encode()
     upstream_keys = {name: secret(upstream.key_file) for name, upstream in config.upstreams.items()}
     if (not config.models or set(config.upstreams) - set(ENGINE_IDS) or
@@ -66,12 +71,33 @@ def create_app(config, *, transport=None):
             any(hmac.compare_digest(key, value.encode()) for value in upstream_keys.values())):
         raise ValueError('Invalid gateway routes or overlapping credentials')
 
+    telemetry = RequestTelemetry() if telemetry_file is not None else None
+
+    async def publish_snapshots():
+        failed = False
+        while True:
+            try:
+                await asyncio.to_thread(publish, telemetry_file, telemetry.snapshot())
+                failed = False
+            except OSError:
+                if not failed:
+                    logger.warning('Could not publish inference request telemetry')
+                failed = True
+            await asyncio.sleep(1)
+
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
                                      timeout=httpx.Timeout(1800, connect=3, pool=3)) as client:
             app.state.client = client
-            yield
+            publisher = asyncio.create_task(publish_snapshots()) if telemetry is not None else None
+            try:
+                yield
+            finally:
+                if publisher is not None:
+                    publisher.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await publisher
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -155,25 +181,57 @@ def create_app(config, *, transport=None):
         query = app.state.client.build_request('POST', upstream.url + '/v1/chat/completions',
                                                content=bytes(body), headers={
                                                    **request_headers(model.engine), 'Content-Type': 'application/json'})
+        observation = telemetry.begin(model.engine, alias) if telemetry is not None else None
+
+        def finish(status):
+            if observation is not None:
+                telemetry.finish(observation, status)
+
         try:
             response = await app.state.client.send(query, stream=True)
         except httpx.HTTPError:
+            finish('failed')
             return error(502, 'The engine connection failed.', 'engine_connection_failed')
+        except asyncio.CancelledError:
+            finish('interrupted')
+            raise
         if not 200 <= response.status_code < 500 or 300 <= response.status_code < 400:
+            finish('failed')
             await response.aclose()
             return error(502, 'The engine could not complete the request.', 'engine_error')
+
+        media_type = response.headers.get('content-type', 'application/json')
+        event_stream = media_type.partition(';')[0].strip().lower() == 'text/event-stream'
+        observer = ResponseObserver(observation, streaming=event_stream) if observation is not None else None
+
+        async def close():
+            finish('interrupted')
+            await response.aclose()
 
         async def stream():
             try:
                 async for chunk in response.aiter_bytes():
+                    if observer is not None:
+                        observer.feed(chunk)
                     yield chunk
+                if observer is not None:
+                    observer.finish()
+                    if response.is_error or observation.upstream_error:
+                        finish('failed')
+                    elif event_stream and not observation.stream_finished:
+                        finish('interrupted')
+                    else:
+                        finish('completed')
+            except httpx.HTTPError:
+                finish('failed')
+                raise
             finally:
-                await response.aclose()
+                await close()
 
-        headers = {'Content-Type': response.headers.get('content-type', 'application/json'),
+        headers = {'Content-Type': media_type,
                    'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'}
         return StreamingResponse(stream(), status_code=response.status_code, headers=headers,
-                                 background=BackgroundTask(response.aclose))
+                                 background=BackgroundTask(close))
 
     return app
 
@@ -183,12 +241,14 @@ def main():
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8090)
+    parser.add_argument('--telemetry-file', type=Path)
     args = parser.parse_args()
     address = ipaddress.IPv4Address(args.host)
     if address.is_unspecified or not address.is_private:
         parser.error('Bind to a specific private IPv4 address.')
     config = Configuration.model_validate_json(args.config.read_bytes())
-    uvicorn.run(create_app(config), host=str(address), port=args.port, access_log=False)
+    uvicorn.run(create_app(config, telemetry_file=args.telemetry_file), host=str(address), port=args.port,
+                access_log=False)
 
 
 if __name__ == '__main__':

@@ -196,6 +196,15 @@ progress {
 .section-title h2 {
   margin-bottom: 16px;
 }
+.loaded-model h3 {
+  overflow-wrap: anywhere;
+}
+.inference-requests-title {
+  margin-top: 16px;
+}
+.inference-requests-title h3 {
+  margin: 0;
+}
 .gpu-grid,
 .engine-grid {
   display: grid;

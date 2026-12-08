@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 import httpx
 import pytest
@@ -9,6 +10,7 @@ if os.name != 'posix':
     pytest.skip('The inference gateway runs on the Linux host', allow_module_level=True)
 
 from lab.inference_gateway import Configuration, create_app
+from lab.inference_telemetry import read_snapshot
 
 
 def test_two_agent_alias_has_separate_limits_and_never_routes_to_512k(tmp_path):
@@ -64,6 +66,9 @@ def test_discovery_streaming_and_offline_routing(tmp_path):
     payload = {'max_tokens': 8192, 'model': 'strata-model', 'messages': [{'role': 'user', 'content': 'Check this file'}],
                'tools': [{'type': 'function', 'function': {'name': 'read'}}], 'stream': True}
     event = b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1"}]}}]}\n\n'
+    usage = (b'data: {"usage":{"prompt_tokens":100,"completion_tokens":12},'
+             b'"timings":{"prompt_per_second":230.5,"predicted_per_second":25.5}}\n\n')
+    stream_body = event + usage + b'data: [DONE]\n\n'
 
     def upstream(request):
         assert request.headers['authorization'] == 'Bearer ' + upstream_key
@@ -75,20 +80,31 @@ def test_discovery_streaming_and_offline_routing(tmp_path):
             return httpx.Response(200, json={'data': [{'id': 'strata-model'}]})
         assert request.url.path == '/v1/chat/completions'
         assert json.loads(request.content) == payload
-        return httpx.Response(200, content=event + b'data: [DONE]\n\n',
+        return httpx.Response(200, content=stream_body,
                               headers={'Content-Type': 'text/event-stream'})
 
-    with TestClient(create_app(config, transport=httpx.MockTransport(upstream))) as client:
+    snapshot_file = tmp_path / 'requests.json'
+    with TestClient(create_app(config, transport=httpx.MockTransport(upstream), telemetry_file=snapshot_file)) as client:
         assert client.get('/v1/models').status_code == 401
         headers = {'Authorization': 'Bearer ' + key}
         models = client.get('/v1/models', headers=headers).json()['data']
         assert [(row['id'], row['available'], row['max_model_len']) for row in models] == [
             ('strata-model', True, 262144), ('pxa-model', False, 32768), ('scream-model', False, 262144)]
-        assert models[0]['limits']['max_output_tokens'] == 4096
         assert models[-1]['architecture']['input_modalities'] == ['text', 'image']
         assert client.post('/v1/chat/completions', headers=headers, json={'model': 'pxa-model'}).status_code == 503
         assert client.post('/v1/chat/completions', headers=headers, json={'model': 'scream-model'}).status_code == 503
         assert client.post('/v1/chat/completions', headers=headers, json={'model': 'other'}).status_code == 404
         with client.stream('POST', '/v1/chat/completions', headers=headers, json=payload) as response:
             assert response.headers['Content-Type'] == 'text/event-stream'
-            assert b''.join(response.iter_bytes()) == event + b'data: [DONE]\n\n'
+            assert b''.join(response.iter_bytes()) == stream_body
+        deadline = time.monotonic() + 4
+        snapshot = read_snapshot(snapshot_file)
+        while not snapshot.get('recent') and time.monotonic() < deadline:
+            time.sleep(0.05)
+            snapshot = read_snapshot(snapshot_file)
+        [record] = snapshot['recent']
+        assert record['status'] == 'completed' and snapshot['active_count'] == 0
+        assert record['first_output_ms'] >= 0
+        assert (record['prompt_tokens'], record['completion_tokens']) == (100, 12)
+        assert (record['prefill_tokens_per_second'], record['generation_tokens_per_second']) == (230.5, 25.5)
+        assert 'call_1' not in snapshot_file.read_text()

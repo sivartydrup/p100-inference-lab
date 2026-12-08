@@ -1,0 +1,12 @@
+# Optional read-only gateway request telemetry. Start the gateway first.
+services:
+  lab:
+    environment:
+      LAB_INFERENCE_TELEMETRY_FILE: /inference-telemetry/requests.json
+    volumes:
+      - type: bind
+        source: ${LAB_INFERENCE_TELEMETRY_DIR:?Set LAB_INFERENCE_TELEMETRY_DIR to the gateway runtime directory}
+        target: /inference-telemetry
+        read_only: true
+        bind:
+          create_host_path: false

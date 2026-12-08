@@ -6,6 +6,7 @@ import { NativeBenchmarks } from "./NativeBenchmarks";
 import { readTelemetry } from "./telemetryStream";
 import { FanMonitoring, type Fans } from "./FanMonitoring";
 import { EngineServices, type Engine } from "./EngineServices";
+import { InferenceActivity, type RequestActivity } from "./InferenceActivity";
 import type { Library } from "./ModelLibrary";
 type GPU = {
   index: string;
@@ -39,7 +40,7 @@ type Bench = {
 };
 type Snapshot = {
   system: System;
-  engines: { items: Engine[]; controls_enabled: boolean };
+  engines: { items: Engine[]; controls_enabled: boolean; requests?: RequestActivity };
   models: Library;
   benchmarks: { items: Bench[] };
   jobs: { items: Job[] };
@@ -199,6 +200,7 @@ function App() {
         <div className="phase">PHASE 02 / FIXTURE LAB</div>
         <nav>
           <a href="#overview">Overview</a>
+          <a href="#inference">Inference activity</a>
           <a href="#fans">Fans</a>
           <a href="#engines">Engine services</a>
           <a href="#models">Model library</a>
@@ -321,6 +323,7 @@ function App() {
                     </p>
                   </article>
                 </section>
+                <InferenceActivity engines={data.engines.items} requests={data.engines.requests} stale={stale} />
                 <section>
                   <div className="section-title">
                     <h2>GPU health</h2>

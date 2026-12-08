@@ -48,6 +48,29 @@ def serving_profile(profile):
     return profile
 
 
+def runtime_details(model, props):
+    defaults = props.get('default_generation_settings')
+    defaults = defaults if isinstance(defaults, dict) else {}
+    parameters = defaults.get('params', defaults)
+    parameters = parameters if isinstance(parameters, dict) else {}
+    metadata = model.get('meta')
+    metadata = metadata if isinstance(metadata, dict) else {}
+    result = {}
+    context = next((value for value in (defaults.get('n_ctx'), model.get('max_model_len'),
+                                       model.get('context_length'), metadata.get('n_ctx'))
+                    if type(value) is int and 0 < value <= 2**53 - 1), None)
+    if context is not None:
+        result['context'] = context
+    for source, keys in ((props, ('total_slots', 'n_batch', 'n_ubatch')),
+                         (metadata, ('n_params',)),
+                         (parameters, ('temperature', 'top_k', 'top_p', 'min_p', 'repeat_penalty'))):
+        for key in keys:
+            value = source.get(key)
+            if type(value) in (int, float) and -2**53 < value < 2**53:
+                result[key] = value
+    return result
+
+
 def secret(path):
     info = path.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o027:
@@ -148,6 +171,7 @@ class Controller:
         if state not in {'active', 'inactive', 'activating', 'deactivating', 'failed'}:
             state = 'unavailable'
         model = None
+        details = {}
         ready = False
         if state == 'active':
             try:
@@ -157,9 +181,18 @@ class Controller:
                     if self.profile is not None:
                         items = [item for item in items if item.get('id') == self.profile['alias']]
                     if len(items) == 1 and isinstance(items[0].get('id'), str):
-                        status = items[0].get('status')
+                        row = items[0]
+                        status = row.get('status')
                         if not isinstance(status, dict) or status.get('value') != 'unloaded':
-                            model = items[0]['id'].replace('\\', '/').rsplit('/', 1)[-1][:160]
+                            model = row['id'].replace('\\', '/').rsplit('/', 1)[-1][:160]
+                            props = {}
+                            try:
+                                payload = self.upstream('/props')
+                                if isinstance(payload, dict):
+                                    props = payload
+                            except (OSError, ValueError, RecursionError):
+                                pass
+                            details = runtime_details(row, props)
                     if self.engine != 'kmic':
                         ready = bool(model)
             except (OSError, ValueError, TypeError, AttributeError, KeyError):
@@ -168,6 +201,8 @@ class Controller:
                 'model': model, 'configured_model': self.model_label,
                 'controls_available': trusted,
                 'note': 'Live host service and authenticated inference-server status.' if trusted else 'Unit configuration changed; controls refused.'}
+        if ready and model and details:
+            result['runtime'] = details
         if self.engine == 'kmic':
             result['boot_enabled'] = properties.get('UnitFileState') == 'enabled'
             result['boot_state'] = properties.get('UnitFileState', 'unknown')

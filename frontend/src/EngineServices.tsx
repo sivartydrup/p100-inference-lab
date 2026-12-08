@@ -8,6 +8,8 @@ export type Engine = {
   boot_enabled?: boolean; boot_state?: string; controls_available?: boolean;
   catalog?: ApprovedModel[]; can_stage?: boolean; configured_selection?: Selection | null;
   serving_profile?: ServingProfile;
+  runtime?: Partial<Record<'context' | 'total_slots' | 'n_batch' | 'n_ubatch' | 'n_params' |
+    'temperature' | 'top_k' | 'top_p' | 'min_p' | 'repeat_penalty', number>>;
 };
 type Action = 'start' | 'stop' | 'enable_boot' | 'disable_boot';
 
