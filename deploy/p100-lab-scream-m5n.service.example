@@ -1,0 +1,19 @@
+[Unit]
+Description=Scream P100 Mistral 5 Nano 95B A7B 256K inference
+ConditionPathExists=%h/inference/scream-m5n-256k/profile.json
+
+[Service]
+Type=exec
+UMask=0077
+NoNewPrivileges=yes
+WorkingDirectory=%h/inference/scream-m5n
+Environment=PY=/home/trav/inference/scream-m5n-256k/venv/bin/python
+Environment=M5N_BIN=/home/trav/inference/scream-m5n/engine-m5n/m5n
+Environment=M5N_TOK=/home/trav/inference/scream-m5n/engine-m5n/serve/m5n_tok
+Environment=M5N_READ_POWER=0
+Environment=LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:/home/trav/inference/scream-m5n/llama.cpp/build-cpu/bin
+ExecStartPre=/bin/sh %h/.config/p100-gateway/gpu-engine-idle.sh %n
+ExecStart=/bin/bash %h/inference/scream-m5n/engine-m5n/serve/run_server.sh --model %h/inference/scream-m5n-256k/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf --alias scream-m5n-nemochonk-nano-95b-a7b-256k --host 127.0.0.1 --port 8093 -c 262144 --mmproj %h/inference/scream-m5n-256k/models/mmproj-F16.gguf
+MemoryMax=64G
+MemorySwapMax=0
+TimeoutStopSec=45

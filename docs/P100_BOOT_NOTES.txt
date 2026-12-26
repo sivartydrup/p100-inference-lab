@@ -1,0 +1,29 @@
+P100 server boot baseline, 6 December 2026 (Sydney)
+
+System: Gigabyte GA-X99-SLI (X99-SLI-CF), BIOS F23, GTX 1650 display card,
+two Tesla P100 PCIe accelerators.
+
+Owner-reported behavior:
+- After a failed attempt with a P100 installed, the reliable recovery is to
+  remove both P100s and clear CMOS. The GTX 1650 remains installed.
+- Once recovered, the GTX 1650-only configuration cold-boots repeatedly.
+  Re-enabling Above 4G Decoding also survives multiple reboots with only
+  the GTX 1650 installed.
+- Adding a P100 generally triggers a POST failure with no Gigabyte splash.
+  The machine starts, stops after roughly 10 seconds, retries, then powers
+  off. Unplugging AC alone does not restore a bootable configuration.
+- On one occasion, the GTX 1650 and one P100 booted together. Adding the
+  second P100 brought back the POST failure. Removing both P100s and
+  clearing CMOS restored the GTX 1650-only boot.
+
+SSH verification before the failed hardware attempt: two distinct boots
+with only the GTX 1650 visible showed Setup byte 0x496 = 01 and a 256 GiB
+PCIe memory window above 4 GiB. The cause of the POST failure is unresolved.
+
+Verified headless boot, 6 December 2026 at 4:07 pm Sydney time:
+- Both P100s installed and GTX 1650 removed. Ubuntu reached SSH with Setup
+  byte 0x496 still at 01 and the 256 GiB PCIe memory window present.
+- Linux assigned each P100 a 16 GiB BAR1 above 4 GiB (02:00.0 and 03:00.0).
+  NVIDIA's driver reported both cards with 16 GiB VRAM and 200 W limits.
+- This confirms one successful headless boot. Repeatability and workload
+  stability were not tested.

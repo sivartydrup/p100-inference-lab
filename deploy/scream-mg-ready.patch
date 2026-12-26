@@ -1,0 +1,13 @@
+diff --git a/engine-mg/serve/mg_server.py b/engine-mg/serve/mg_server.py
+--- a/engine-mg/serve/mg_server.py
++++ b/engine-mg/serve/mg_server.py
+@@ -639,7 +639,9 @@
+                  ("tokens_predicted_seconds_total", "counter", round(TOTALS["predicted_seconds"], 6))]
+             return self._send(200, "".join(f"# TYPE llamacpp:{k} {t}\nllamacpp:{k} {v}\n" for k, t, v in m), "text/plain; version=0.0.4")
+         if path in ("/v1/models", "/models"):
++            status = {"value": "loaded"} if STATE["ready"] else {"value": "unloaded"}
+             return self._send(200, {"object": "list", "data": [{"id": A.alias, "object": "model", "owned_by": "mg",
++                                                                "status": status,
+                                                                 "meta": {"n_ctx_train": 1048576, "n_ctx": A.ctx}}]})
+         return self._send(404, {"error": "not found"})
+ 

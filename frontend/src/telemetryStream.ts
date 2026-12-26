@@ -5,11 +5,54 @@ export type StreamSample = {
   mode: "live" | "mock";
 };
 
+export function followTelemetry<T>(
+  path: string,
+  token: string,
+  accept: (sample: T) => void,
+  onConnection?: (state: "connecting" | "fallback") => void,
+) {
+  let closed = false;
+  let controller: AbortController | undefined;
+  let wake: (() => void) | undefined;
+  const onVisibility = () => { controller?.abort(); wake?.(); };
+  document.addEventListener("visibilitychange", onVisibility);
+
+  async function follow() {
+    while (!closed) {
+      if (!document.hidden) {
+        controller = new AbortController();
+        onConnection?.("connecting");
+        try {
+          await readTelemetry<T>(token, controller, sample => {
+            if (!closed && !document.hidden) accept(sample);
+          }, path);
+        } catch { /* Reconnect while polling remains available. */ }
+        if (!closed) onConnection?.("fallback");
+      }
+      if (closed) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>(resolve => {
+        wake = resolve;
+        timer = setTimeout(resolve, 2_000);
+      });
+      clearTimeout(timer);
+      wake = undefined;
+    }
+  }
+  void follow();
+  return () => {
+    closed = true;
+    onVisibility();
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
+}
+
 // Fetch permits the existing Authorization header; tokens never enter an SSE URL.
 export async function readTelemetry<T>(
   token: string,
   controller: AbortController,
   accept: (sample: T) => void,
+  path = "/api/system/stream",
 ) {
   let timer: ReturnType<typeof setTimeout>;
   let lastValid = Date.now();
@@ -21,7 +64,7 @@ export async function readTelemetry<T>(
   arm();
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
-    const response = await fetch("/api/system/stream", {
+    const response = await fetch(path, {
       headers: { Authorization: "Bearer " + token },
       signal: controller.signal,
       cache: "no-store",

@@ -1,0 +1,7 @@
+{
+  "unit_file": "/home/trav/.config/systemd/user/p100-lab-everflow.service",
+  "unit_sha256": "REPLACE_WITH_REVIEWED_UNIT_SHA256",
+  "endpoint": "http://127.0.0.1:8080",
+  "upstream_token_file": "/home/trav/everflow-generator/gen-token",
+  "model_label": "Everflow ACE-Step 3.5B (2x P100)"
+}

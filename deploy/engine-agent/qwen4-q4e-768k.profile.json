@@ -1,0 +1,8 @@
+{
+  "alias": "scream-q4e-qwen4-35b-a3b-768k",
+  "quantization": "UD-Q3_K_XL",
+  "context": 786432,
+  "max_output": 32768,
+  "reasoning": true,
+  "vision": true
+}

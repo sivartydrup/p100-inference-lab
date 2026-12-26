@@ -1,0 +1,15 @@
+[Unit]
+Description=Scream P100 Qwen4 35B A3B q4e UD-Q3_K_XL 768K inference
+ConditionPathExists=%h/inference/scream-q4e-768k/profile.json
+
+[Service]
+Type=exec
+UMask=0077
+NoNewPrivileges=yes
+WorkingDirectory=%h/inference/scream-q4e
+Environment=LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64
+ExecStartPre=/bin/sh %h/.config/p100-gateway/gpu-engine-idle.sh %n
+ExecStart=/bin/bash %h/inference/scream-q4e/run.sh %h/inference/scream-q4e-768k --host 127.0.0.1 --port 8092
+MemoryMax=64G
+MemorySwapMax=0
+TimeoutStopSec=45
