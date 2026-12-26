@@ -297,7 +297,13 @@ def create_app(config, *, transport=None, telemetry_file=None):
                 slot_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await slot_task
-            finish('interrupted')
+            if observation is not None:
+                if response.is_error or observation.upstream_error:
+                    finish('failed')
+                elif observation.stream_finished:
+                    finish('completed')
+                else:
+                    finish('interrupted')
             await response.aclose()
 
         async def stream():

@@ -33,6 +33,7 @@ test('Custom mode follows each GPU and can be selected independently', async ({ 
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   await page.getByLabel('Fan control token').fill(credential);
   await page.getByRole('button', { name: 'Unlock fan controls' }).click();
   const first = page.getByRole('radiogroup', { name: 'fan1 operating mode' });
@@ -60,6 +61,7 @@ test('fan readings distinguish zero, missing, stale and disappearing channels', 
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring', exact: true });
   await expect(panel.getByText('4,245 RPM', { exact: true })).toBeVisible();
   await expect(panel.getByText('0 RPM', { exact: true })).toHaveCount(0);
@@ -94,6 +96,7 @@ test('mock fan readings are labelled and fit a mobile screen', async ({ page }) 
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring', exact: true });
   await expect(panel.getByText('Simulated fan readings', { exact: false })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -120,6 +123,7 @@ test('fan RPM follows the authenticated stream and clears when sensors disappear
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring', exact: true });
   await expect(panel.getByText('4,800 RPM', { exact: true })).toBeVisible();
   await page.clock.fastForward(2100);

@@ -5,17 +5,20 @@ import pytest
 from fastapi.testclient import TestClient
 
 from lab.main import create_app
-from lab.adapters import NativeAdapter, gpu_metrics, inventory
+from lab.adapters import GPU_EXTRA_FIELDS, GPU_FIELDS, NativeAdapter, gpu_metrics, inventory
 
 TOKEN = "test-secret-" * 4
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 @pytest.fixture
 def client(tmp_path):
-    with TestClient(create_app({"token": TOKEN, "db": tmp_path / "lab.db", "roots": [], "controls": False, "telemetry": "live"})) as c:
+    with TestClient(create_app({"token": TOKEN, "db": tmp_path / "lab.db", "roots": [],
+                                "engine_controls": False, "telemetry": "live"})) as c:
         yield c
 
-@pytest.mark.parametrize("method,url", [("get", "/api/system"), ("get", "/api/engines"), ("get", "/api/models"), ("get", "/api/benchmarks"), ("post", "/api/benchmarks"), ("post", "/api/engines/kmic/control")])
+@pytest.mark.parametrize("method,url", [("get", "/api/system"), ("get", "/api/engines"), ("get", "/api/models"),
+                                        ("get", "/api/system/stream"), ("get", "/api/inference/stream"),
+                                        ("get", "/api/fan-controls"), ("post", "/api/engines/scream-m5n/control")])
 def test_every_api_requires_auth(client, method, url):
     assert getattr(client, method)(url).status_code == 401
 
@@ -35,38 +38,29 @@ def test_health_is_minimal(client):
 
 
 def test_disabled_controls_cannot_execute(client):
-    with patch("lab.adapters.run") as control:
-        assert client.post("/api/engines/kmic/control", headers=AUTH, json={"action": "start"}).status_code == 403
+    with patch("lab.main.engine_exchange") as control:
+        assert client.post("/api/engines/scream-m5n/control", headers=AUTH, json={"action": "start"}).status_code == 403
         control.assert_not_called()
 
-@pytest.mark.parametrize("engine,body", [("unknown", {"action": "start"}), ("kmic", {"action": "restart"}), ("kmic", {"action": "start", "command": "id"})])
+@pytest.mark.parametrize("engine,body", [("unknown", {"action": "start"}), ("scream-m5n", {"action": "restart"}),
+                                        ("scream-m5n", {"action": "start", "command": "id"})])
 def test_control_input_is_closed(client, engine, body):
     assert client.post(f"/api/engines/{engine}/control", headers=AUTH, json=body).status_code == 422
 
 
 def test_controls_cannot_be_enabled_by_config(tmp_path):
     with TestClient(create_app({"token": TOKEN, "db": tmp_path / "lab.db", "controls": True})) as c:
-        assert c.post("/api/engines/pxa/control", headers=AUTH, json={"action": "start"}).status_code == 403
+        assert c.post("/api/engines/scream-m5n/control", headers=AUTH, json={"action": "start"}).status_code == 403
 
 
 def test_adapter_is_read_only():
-    assert not hasattr(NativeAdapter("kmic"), "control")
+    assert not hasattr(NativeAdapter("scream-m5n"), "control")
     with patch("lab.adapters.run") as run:
         run.return_value.stdout = "active"
-        assert NativeAdapter("kmic").status()["state"] == "active"
-        run.assert_called_once_with(["systemctl", "--user", "is-active", "kmic-qwen27b.service"])
+        assert NativeAdapter("scream-m5n").status()["state"] == "active"
+        run.assert_called_once_with(["systemctl", "--user", "is-active", "p100-lab-scream-m5n.service"])
     with pytest.raises(ValueError):
-        NativeAdapter("kmic; id")
-
-
-def test_benchmark_persistence_and_validation(client):
-    payload = {"engine": "kmic", "model": "model.gguf", "tokens_per_second": 12.5, "notes": "manual test"}
-    assert client.post("/api/benchmarks", headers=AUTH, json=payload).status_code == 201
-    rows = client.get("/api/benchmarks", headers=AUTH).json()["items"]
-    assert rows[0]["tokens_per_second"] == 12.5 and rows[0]["source"] == "manual"
-    payload["tokens_per_second"] = -1
-    assert client.post("/api/benchmarks", headers=AUTH, json=payload).status_code == 422
-    assert client.get("/api/benchmarks?limit=10000", headers=AUTH).status_code == 422
+        NativeAdapter("scream-m5n; id")
 
 
 def test_inventory_bounded_and_relative(tmp_path):
@@ -95,7 +89,7 @@ def test_inventory_skips_symlinks(tmp_path):
 def test_no_gpu_and_service_manager_are_reported():
     with patch("lab.adapters.run", side_effect=FileNotFoundError):
         assert not gpu_metrics()["available"]
-        assert NativeAdapter("kmic").status()["state"] == "unavailable"
+        assert NativeAdapter("scream-m5n").status()["state"] == "unavailable"
 
 
 def test_gpu_unavailable_values():
@@ -111,13 +105,6 @@ def test_system_and_empty_inventory(client):
         assert "cpu_percent" in client.get("/api/system", headers=AUTH).json()
     assert client.get("/api/models", headers=AUTH).json()["items"] == []
 
-
-def test_reopen_keeps_benchmark(tmp_path):
-    cfg = {"token": TOKEN, "db": tmp_path / "persist.db"}
-    with TestClient(create_app(cfg)) as c:
-        c.post("/api/benchmarks", headers=AUTH, json={"engine": "pxa", "model": "x", "tokens_per_second": 1})
-    with TestClient(create_app(cfg)) as c:
-        assert len(c.get("/api/benchmarks", headers=AUTH).json()["items"]) == 1
 
 def test_security_headers_and_production_dashboard(tmp_path):
     static = tmp_path / "dist"
@@ -160,4 +147,7 @@ def test_live_gpu_command_is_fixed():
         run.return_value.returncode = 0
         run.return_value.stdout = ""
         gpu_metrics()
-        assert run.call_args.args[0] == ["nvidia-smi", "--query-gpu=index,name,memory.total,memory.used,temperature.gpu,power.draw,utilization.gpu", "--format=csv,noheader,nounits"]
+        assert [call.args[0] for call in run.call_args_list] == [
+            ["nvidia-smi", "--query-gpu=" + ",".join(GPU_FIELDS), "--format=csv,noheader,nounits"],
+            ["nvidia-smi", "--query-gpu=" + ",".join(GPU_EXTRA_FIELDS), "--format=csv,noheader,nounits"],
+        ]

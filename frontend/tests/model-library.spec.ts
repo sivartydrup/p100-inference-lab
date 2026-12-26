@@ -39,6 +39,7 @@ test('save and reuse an approved model preset, then explicitly stage it with the
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   const engines = page.getByRole('region', { name: 'Engine services' });
   const engine = library.getByRole('combobox', { name: 'Engine', exact: true });
@@ -84,6 +85,7 @@ for (const [engine, alias, name, quantization, context] of [
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   await expect(library.getByRole('combobox', { name: 'Engine', exact: true })).toHaveValue(engine);
   await expect(library.getByRole('combobox', { name: 'Approved model' })).toHaveValue(alias);
@@ -120,6 +122,7 @@ test('Scream profiles coexist and the worker pool exports both role budgets', as
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   await library.getByRole('combobox', { name: 'Engine', exact: true }).selectOption('scream-two-agent');
   await expect(library.getByText('1 — model requests queue')).toBeVisible();
@@ -171,6 +174,7 @@ test('reviewed fast and reasoning profiles export distinct client settings witho
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   for (const mode of ['Fast', 'Reasoning']) {
     await library.getByLabel('Approved model').selectOption('flash-next-' + mode.toLowerCase());

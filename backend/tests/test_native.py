@@ -9,19 +9,15 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from lab import native_store as store
-from lab.main import create_app
 from lab.native_cli import main
 from lab.native_config import NativeError, NativePreset, Registry
 from lab.native_process import Captured, SystemdSupervisor, duration_seconds, unit_name
 from lab.native_protocol import parse_output
 from lab.native_runner import execute, recover, NvidiaHardware
 
-TOKEN = "viewer-test-" * 4
-AUTH = {"Authorization": "Bearer " + TOKEN}
 GPU = "GPU-11111111-1111-1111-1111-111111111111"
 
 
@@ -292,25 +288,6 @@ def test_systemd_command_and_resource_attestation_are_fixed(preset):
     assert duration_seconds("1min 500ms") == 60.5
 
 
-def test_native_api_is_read_only_authenticated_and_does_not_create_files(tmp_path, db, preset):
-    missing = tmp_path / "missing.sqlite3"
-    with TestClient(create_app({"token": TOKEN, "db": tmp_path / "web.sqlite3", "native_db": missing})) as client:
-        assert client.get("/api/native-benchmarks").status_code == 401
-        assert client.get("/api/native-benchmarks", headers=AUTH).status_code == 503
-        assert not missing.exists()
-        assert client.post("/api/native-benchmarks", headers=AUTH, json={"command":"id"}).status_code == 403
-    job = store.enqueue(db, preset, str(uuid4()))
-    before = db.read_bytes()
-    with TestClient(create_app({"token": TOKEN, "db": tmp_path / "web.sqlite3", "native_db": db})) as client:
-        listed = client.get("/api/native-benchmarks", headers=AUTH).json()
-        assert listed["configured"] and not listed["execution_available_via_api"]
-        assert listed["items"][0]["id"] == job["id"]
-        assert client.get(f'/api/native-benchmarks/{job["id"]}/export', headers=AUTH).json()["source"] == "native"
-        assert client.post(f'/api/native-benchmarks/{job["id"]}/cancel', headers=AUTH).status_code == 403
-        assert client.get(f'/api/native-benchmarks/{job["id"]}').status_code == 401
-    assert db.read_bytes() == before
-
-
 def test_start_gate_is_released_only_after_policy_confirmation(tmp_path, preset, monkeypatch):
     supervisor = object.__new__(SystemdSupervisor)
     supervisor.env = {"XDG_RUNTIME_DIR": str(tmp_path)}
@@ -379,11 +356,3 @@ def test_systemd_specifier_paths_are_rejected():
         NativePreset.model_validate(data)
 
 
-def test_no_native_remote_mutation_even_with_host_opt_in(tmp_path, monkeypatch):
-    monkeypatch.setenv("LAB_ENABLE_NATIVE_RUNNER", "true")
-    with TestClient(create_app({"token": TOKEN, "db": tmp_path / "web.sqlite3"})) as client:
-        assert client.get("/api/native-benchmarks", headers=AUTH).json() == {
-            "configured": False, "execution_available_via_api": False, "items": []}
-        assert client.post("/api/native-benchmarks", headers=AUTH, json={"preset":"approved-test"}).status_code == 403
-        for path in ("/api/native-benchmarks", f"/api/native-benchmarks/{uuid4()}", f"/api/native-benchmarks/{uuid4()}/export"):
-            assert client.get(path).status_code == 401

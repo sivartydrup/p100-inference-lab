@@ -42,6 +42,7 @@ async function setup(page: Page) {
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring' });
   await expect(panel.getByRole('slider', { name: 'fan1 output' })).toHaveValue('70');
   return { state, panel, writes, setFailure: (value: number) => { fail = value; }, setStale: () => { stale = true; },

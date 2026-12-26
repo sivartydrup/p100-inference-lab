@@ -4,11 +4,9 @@ import csv
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from lab import native_store as store
-from lab.main import create_app
 from lab.measured_history import MeasuredRun, import_run, load_run, publish_snapshot
 from lab.native_cli import main
 from lab.native_config import NativeError
@@ -153,24 +151,18 @@ def test_publish_refuses_to_overwrite_unrelated_data(tmp_path):
     assert target.read_bytes() == before
 
 
-def test_import_cli_and_authenticated_api_stay_execution_disabled(tmp_path, monkeypatch):
+def test_import_cli_publishes_measurement_without_execution(tmp_path, monkeypatch):
     monkeypatch.setenv("LAB_ENABLE_NATIVE_RUNNER", "false")
     db = tmp_path / "native.db"; store.initialize(db)
     payload = tmp_path / "measurement.json"; payload.write_text(json.dumps(measurement()))
     main(["--db", str(db), "import", "--file", str(payload)])
     main(["--db", str(db), "publish", "--directory", str(tmp_path / "public")])
-    token = "viewer-only-" * 4; auth = {"Authorization": "Bearer " + token}
-    snapshot = tmp_path / "public" / "native.sqlite3"; before = snapshot.read_bytes()
-    with TestClient(create_app({"token": token, "db": tmp_path / "web.db", "native_db": snapshot})) as client:
-        assert client.get("/api/native-benchmarks").status_code == 401
-        result = client.get("/api/native-benchmarks", headers=auth).json()
-        job_id = result["items"][0]["id"]
-        exported = client.get(f"/api/native-benchmarks/{job_id}/export", headers=auth).json()
-        assert exported["provenance"]["record_origin"] == "operator_import"
-        assert exported["summary"]["telemetry"]["peak_temperature_c"] == 51
-        assert client.post("/api/native-benchmarks", headers=auth, json=measurement()).status_code == 403
-        assert client.get("/api/benchmarks", headers=auth).json() == {"items": []}
-    assert snapshot.read_bytes() == before
+    snapshot = tmp_path / "public" / "native.sqlite3"
+    rows = store.list_jobs(snapshot)
+    assert len(rows) == 1
+    job = store.get_job(snapshot, rows[0]["id"])
+    assert job["provenance"]["record_origin"] == "operator_import"
+    assert job["summary"]["telemetry"]["peak_temperature_c"] == 51
 
 
 def write_bundle(directory):

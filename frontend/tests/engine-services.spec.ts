@@ -23,6 +23,7 @@ test('Kmic status, separate token, explicit stop/boot confirmation and token cle
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const engines = page.getByRole('region', { name: 'Engine services', exact: true });
   await expect(engines.getByText('qwen3.8-27b-p100', { exact: true })).toBeVisible();
   await expect(engines.getByText('Ready', { exact: true })).toBeVisible();
@@ -45,7 +46,7 @@ test('Kmic status, separate token, explicit stop/boot confirmation and token cle
   await expect(engines.getByText('Control access denied.', { exact: false })).toBeVisible();
   await expect(engines.getByLabel('Engine control token')).toHaveValue('');
   expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
-  await page.getByRole('button', { name: 'Disconnect & clear token' }).click();
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
   await expect(page.getByLabel('Access token', { exact: true })).toHaveValue('');
 });
 
@@ -61,6 +62,7 @@ test('stale engine data prevents control actions', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const engines = page.getByRole('region', { name: 'Engine services', exact: true });
   await engines.getByLabel('Engine control token').fill(controlToken);
   await engines.getByRole('button', { name: 'Unlock controls', exact: true }).click();
@@ -91,6 +93,7 @@ test('Strata uses the shared controls after Kmic stops', async ({ page }) => {
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const engines = page.getByRole('region', { name: 'Engine services', exact: true });
   await engines.getByLabel('Engine control token').fill(controlToken);
   await engines.getByRole('button', { name: 'Unlock controls', exact: true }).click();
