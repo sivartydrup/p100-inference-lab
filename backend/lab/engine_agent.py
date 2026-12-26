@@ -1,4 +1,4 @@
-"""Optional non-root host agent for fixed operator-owned inference units.
+"""Non-root host agent for fixed operator-owned inference units.
 
 No TCP listener, shell, arbitrary argv, downloads or root commands.
 Installation and existing-engine changes are separate operator actions.
@@ -23,11 +23,9 @@ import threading
 from urllib.parse import urlsplit
 import urllib.request
 from .adapters import MANAGED_UNITS
-from .managed_models import ManagedModels, STATE_FILE
-from .kmic_profiles import FLASH
 
-UNIT = MANAGED_UNITS['kmic']
-OPERATIONS = {'status', 'start', 'stop', 'enable_boot', 'disable_boot'}
+
+OPERATIONS = {'status', 'start', 'stop'}
 
 
 def serving_profile(profile):
@@ -36,7 +34,7 @@ def serving_profile(profile):
     if (not isinstance(profile, dict) or not required <= set(profile) or set(profile) - required - optional
             or not isinstance(profile['alias'], str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,160}', profile['alias'])
             or not isinstance(profile['quantization'], str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,32}', profile['quantization'])
-            or type(profile['context']) is not int or not 512 <= profile['context'] <= 1_000_000
+            or type(profile['context']) is not int or not 512 <= profile['context'] <= 1_048_576
             or type(profile['max_output']) is not int or not 0 < profile['max_output'] < profile['context']
             or type(profile['reasoning']) is not bool or type(profile['vision']) is not bool):
         raise ValueError('Invalid fixed serving profile')
@@ -46,6 +44,29 @@ def serving_profile(profile):
     if 'client_default_thinking' in profile and type(profile['client_default_thinking']) is not bool:
         raise ValueError('Invalid thinking preset default')
     return profile
+
+
+def runtime_details(model, props):
+    defaults = props.get('default_generation_settings')
+    defaults = defaults if isinstance(defaults, dict) else {}
+    parameters = defaults.get('params', defaults)
+    parameters = parameters if isinstance(parameters, dict) else {}
+    metadata = model.get('meta')
+    metadata = metadata if isinstance(metadata, dict) else {}
+    result = {}
+    context = next((value for value in (defaults.get('n_ctx'), model.get('max_model_len'),
+                                       model.get('context_length'), metadata.get('n_ctx'))
+                    if type(value) is int and 0 < value <= 2**53 - 1), None)
+    if context is not None:
+        result['context'] = context
+    for source, keys in ((props, ('total_slots', 'n_batch', 'n_ubatch')),
+                         (metadata, ('n_params',)),
+                         (parameters, ('temperature', 'top_k', 'top_p', 'min_p', 'repeat_penalty'))):
+        for key in keys:
+            value = source.get(key)
+            if type(value) in (int, float) and -2**53 < value < 2**53:
+                result[key] = value
+    return result
 
 
 def secret(path):
@@ -65,16 +86,20 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Controller:
-    def __init__(self, config, *, engine='kmic'):
+    def __init__(self, config, *, engine, ipc_key):
+        if engine not in MANAGED_UNITS or engine == 'kmic':
+            raise ValueError('Unsupported engine')
         self.engine = engine
         self.unit = MANAGED_UNITS[engine]
         self.peers = {}
-        expected = {'unit_file', 'unit_sha256', 'endpoint', 'upstream_token_file', 'ipc_token_file', 'model_label'}
-        optional = {'managed_models', *MANAGED_UNITS.keys() - {'kmic'}} if engine == 'kmic' else {'serving_profile'}
+        self.lock = threading.Lock()
+        expected = {'unit_file', 'unit_sha256', 'endpoint', 'upstream_token_file', 'model_label'}
+        optional = {'serving_profile'}
         if not isinstance(config, dict) or set(config) - optional != expected:
             raise ValueError('Invalid engine configuration')
         self.unit_file = Path(config['unit_file'])
-        if not self.unit_file.is_absolute() or self.unit_file.name != self.unit or not re.fullmatch(r'[a-f0-9]{64}', config['unit_sha256']):
+        if (not self.unit_file.is_absolute() or self.unit_file.name != self.unit
+                or not re.fullmatch(r'[a-f0-9]{64}', config['unit_sha256'])):
             raise ValueError('Invalid pinned unit')
         self.digest = config['unit_sha256']
         parsed = urlsplit(config['endpoint'])
@@ -84,28 +109,16 @@ class Controller:
                 parsed.port is None or not 1024 <= parsed.port <= 65535):
             raise ValueError('Endpoint must be a fixed local IPv4 HTTP address')
         self.endpoint = config['endpoint'].rstrip('/')
-        if any(not Path(config[key]).is_absolute() for key in ('upstream_token_file', 'ipc_token_file')):
+        if any(not Path(config[key]).is_absolute() for key in ('upstream_token_file',)):
             raise ValueError('Secret paths must be absolute')
         self.key = secret(Path(config['upstream_token_file']))
-        self.ipc_key = secret(Path(config['ipc_token_file']))
+        self.ipc_key = ipc_key
         if hmac.compare_digest(self.key, self.ipc_key):
             raise ValueError('Use distinct upstream and IPC secrets')
         self.model_label = config['model_label']
         if not isinstance(self.model_label, str) or not 1 <= len(self.model_label) <= 160 or not self.model_label.isprintable():
             raise ValueError('Invalid model label')
-        self.models = ManagedModels(config['managed_models']) if 'managed_models' in config else None
         self.profile = serving_profile(config['serving_profile']) if 'serving_profile' in config else None
-        self.lock = threading.Lock()
-        if engine == 'kmic':
-            controllers = {'kmic': self}
-            for name in MANAGED_UNITS.keys() & config.keys() - {'kmic'}:
-                entry = config[name]
-                if not isinstance(entry, dict) or 'ipc_token_file' in entry:
-                    raise ValueError('Invalid optional engine configuration')
-                controllers[name] = Controller({**entry, 'ipc_token_file': config['ipc_token_file']}, engine=name)
-            for name, controller in controllers.items():
-                controller.peers = {peer_id: peer for peer_id, peer in controllers.items() if peer_id != name}
-                controller.lock = self.lock
 
     def trusted_unit(self):
         try:
@@ -114,12 +127,7 @@ class Controller:
             return False
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o022:
             return False
-        contents = self.unit_file.read_bytes()
-        if (self.models is not None and any(entry.get('runtime') in FLASH for entry in self.models.entries.values())
-                and b'-m lab.kmic_launcher ' not in contents):
-            return False
-        return (hashlib.sha256(contents).hexdigest() == self.digest and
-                (self.models is None or f'EnvironmentFile={STATE_FILE}'.encode() in contents.splitlines()))
+        return hashlib.sha256(self.unit_file.read_bytes()).hexdigest() == self.digest
 
     def run(self, arguments, timeout=4):
         # Fixed executable, unit and allowlisted arguments only; never shell=True.
@@ -148,40 +156,37 @@ class Controller:
         if state not in {'active', 'inactive', 'activating', 'deactivating', 'failed'}:
             state = 'unavailable'
         model = None
+        details = {}
         ready = False
         if state == 'active':
             try:
-                ready = self.engine == 'kmic' and self.upstream('/health').get('status') == 'ok'
-                if ready or self.engine != 'kmic':
-                    items = self.upstream('/v1/models').get('data', [])
-                    if self.profile is not None:
-                        items = [item for item in items if item.get('id') == self.profile['alias']]
-                    if len(items) == 1 and isinstance(items[0].get('id'), str):
-                        status = items[0].get('status')
-                        if not isinstance(status, dict) or status.get('value') != 'unloaded':
-                            model = items[0]['id'].replace('\\', '/').rsplit('/', 1)[-1][:160]
-                    if self.engine != 'kmic':
-                        ready = bool(model)
+                items = self.upstream('/v1/models').get('data', [])
+                if self.profile is not None:
+                    items = [item for item in items if item.get('id') == self.profile['alias']]
+                if len(items) == 1 and isinstance(items[0].get('id'), str):
+                    row = items[0]
+                    status = row.get('status')
+                    if not isinstance(status, dict) or status.get('value') != 'unloaded':
+                        model = row['id'].replace('\\', '/').rsplit('/', 1)[-1][:160]
+                        props = {}
+                        try:
+                            payload = self.upstream('/props')
+                            if isinstance(payload, dict):
+                                props = payload
+                        except (OSError, ValueError, RecursionError):
+                            pass
+                        details = runtime_details(row, props)
+                ready = bool(model)
             except (OSError, ValueError, TypeError, AttributeError, KeyError):
                 pass
         result = {'id': self.engine, 'unit': self.unit, 'state': state, 'ready': ready,
-                'model': model, 'configured_model': self.model_label,
-                'controls_available': trusted,
-                'note': 'Live host service and authenticated inference-server status.' if trusted else 'Unit configuration changed; controls refused.'}
-        if self.engine == 'kmic':
-            result['boot_enabled'] = properties.get('UnitFileState') == 'enabled'
-            result['boot_state'] = properties.get('UnitFileState', 'unknown')
+                  'model': model, 'configured_model': self.model_label,
+                  'controls_available': trusted,
+                  'note': 'Live host service and authenticated inference-server status.' if trusted else 'Unit configuration changed; controls refused.'}
+        if ready and model and details:
+            result['runtime'] = details
         if trusted and self.profile is not None:
             result['serving_profile'] = self.profile
-        if self.models is not None:
-            result['catalog'] = self.models.public()
-            result['can_stage'] = trusted and self.can_stage(properties)
-            try:
-                result['configured_selection'] = self.models.read() if trusted else None
-            except (OSError, ValueError, KeyError, TypeError):
-                result['configured_selection'] = None
-            selection = result['configured_selection']
-            result['configured_model'] = self.models.entries[selection['model_id']]['name'] if selection else None
         return result
 
     def properties(self, *names):
@@ -193,50 +198,32 @@ class Controller:
     def matches_unit(self, properties):
         return (self.trusted_unit() and properties.get('FragmentPath') == str(self.unit_file)
                 and properties.get('DropInPaths') == ''
-                and ((self.engine == 'kmic' and self.models is None) or properties.get('NeedDaemonReload') == 'no'))
+                and properties.get('NeedDaemonReload') == 'no')
 
-    def perform(self, operation, selection=None):
+    def perform(self, operation):
         if not self.lock.acquire(blocking=False):
             raise RuntimeError('Agent busy; no queued control')
         try:
-            return self._perform(operation, selection)
+            return self._perform(operation)
         finally:
             self.lock.release()
 
-    def _perform(self, operation, selection):
-        if operation not in OPERATIONS and operation != 'stage_selection':
+    def _perform(self, operation):
+        if operation not in OPERATIONS:
             raise ValueError('Operation not permitted')
-        if self.engine != 'kmic' and operation not in {'status', 'start', 'stop'}:
-            raise ValueError('Operation not permitted for this engine')
         if operation == 'status':
             return self.status()
-        # Recheck identity immediately before every mutation.
-        names = ['FragmentPath', 'DropInPaths', 'ActiveState']
-        if self.models is not None or self.engine != 'kmic':
-            names.extend(('NeedDaemonReload', 'Job'))
-        properties = self.properties(*names)
+        properties = self.properties('FragmentPath', 'DropInPaths', 'ActiveState', 'NeedDaemonReload', 'Job')
         if not self.matches_unit(properties):
             raise RuntimeError('Unit identity changed; controls refused')
-        if operation == 'stage_selection':
-            if (self.models is None or not self.can_stage(properties) or not isinstance(selection, dict)
-                    or set(selection) != {'model_id', 'settings', 'confirmed'} or selection['confirmed'] is not True):
-                raise ValueError('Selection requires a stopped managed unit and confirmation')
-            configured = self.models.stage(selection['model_id'], selection['settings'])
-            return {'accepted': True, 'operation': operation, 'unit': self.unit, 'configured_selection': configured}
         if operation == 'start' and properties.get('ActiveState') not in ('active', 'activating'):
             if any(not self.can_stage(peer.properties('ActiveState', 'NeedDaemonReload', 'Job'))
                    for peer in self.peers.values()):
                 raise RuntimeError('Stop the other managed engine before starting this engine')
-            if self.engine != 'kmic' and not self.can_stage(properties):
+            if not self.can_stage(properties):
                 raise RuntimeError('The engine is not ready for a start request')
-            if self.models is not None:
-                if not self.can_stage(properties):
-                    raise RuntimeError('The managed unit is not ready for a start request')
-                configured = self.models.read()
-                self.models.selection(**configured, require_available=True)
             self.start_preflight()
-        command = {'start': ['--no-block', 'start'], 'stop': ['--no-block', 'stop'],
-                   'enable_boot': ['enable'], 'disable_boot': ['disable']}[operation]
+        command = {'start': ['--no-block', 'start'], 'stop': ['--no-block', 'stop']}[operation]
         self.run(command)
         return {'accepted': True, 'operation': operation, 'unit': self.unit}
 
@@ -256,6 +243,27 @@ class Controller:
             raise RuntimeError('Both GPUs must be available before starting the engine')
 
 
+class AgentController:
+    def __init__(self, config):
+        if not isinstance(config, dict) or set(config) != {'ipc_token_file', 'engines'}:
+            raise ValueError('Invalid agent configuration')
+        if not Path(config['ipc_token_file']).is_absolute():
+            raise ValueError('IPC secret path must be absolute')
+        self.ipc_key = secret(Path(config['ipc_token_file']))
+        engines = config['engines']
+        if not isinstance(engines, dict) or not engines:
+            raise ValueError('Invalid engine catalog')
+        self.peers = {}
+        for name, entry in engines.items():
+            if not isinstance(name, str) or name not in MANAGED_UNITS or name == 'kmic':
+                raise ValueError('Unsupported engine')
+            self.peers[name] = Controller(entry, engine=name, ipc_key=self.ipc_key)
+        shared_lock = threading.Lock()
+        for controller in self.peers.values():
+            controller.peers = {peer_id: peer for peer_id, peer in self.peers.items() if peer_id != controller.engine}
+            controller.lock = shared_lock
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.connection.settimeout(3)
@@ -266,24 +274,15 @@ class Handler(socketserver.StreamRequestHandler):
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError('Invalid request')
-            fields = {'token', 'operation'}
-            controller = self.server.controller
-            if 'engine' in request:
-                fields.add('engine')
-                if not isinstance(request['engine'], str) or request['engine'] not in controller.peers:
-                    raise ValueError('Engine is not configured')
-                controller = controller.peers[request['engine']]
-            if request.get('operation') == 'stage_selection':
-                fields.add('selection')
-            if set(request) != fields:
+            if set(request) != {'token', 'operation', 'engine'}:
                 raise ValueError('Invalid request')
+            controller = self.server.controller.peers.get(request['engine'])
+            if controller is None:
+                raise ValueError('Engine is not configured')
             token = request['token']
             if not isinstance(token, str) or len(token) > 512 or not hmac.compare_digest(token.encode(), self.server.controller.ipc_key.encode()):
                 raise ValueError('Invalid credential')
-            if request['operation'] == 'stage_selection':
-                result = controller.perform(request['operation'], request['selection'])
-            else:
-                result = controller.perform(request['operation'])
+            result = controller.perform(request['operation'])
             reply = {'ok': True, 'result': result}
         except Exception:
             # Never return subprocess output, argv, upstream payloads or credentials.
@@ -359,8 +358,8 @@ def main():
     info = args.config.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
         raise SystemExit('Agent configuration must be root-owned and not writable by the engine account')
-    controller = Controller(json.loads(args.config.read_text()))
-    if not controller.trusted_unit():
+    controller = AgentController(json.loads(args.config.read_text()))
+    if not all(peer.trusted_unit() for peer in controller.peers.values()):
         raise SystemExit('Pinned unit verification failed')
     os.umask(0o007)
     with socket_path(args.socket):

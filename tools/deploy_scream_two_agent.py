@@ -101,9 +101,11 @@ def properties(unit,system=False):
 def idle(units):
     assert all(properties(unit)['ActiveState'] in ('inactive','failed') for unit in units), 'Stop inference through the dashboard first; nothing was stopped'
     assert not run('nvidia-smi','--query-compute-apps=pid','--format=csv,noheader,nounits'), 'GPU compute is active; nothing was stopped'
-    rows=run('nvidia-smi','--query-gpu=temperature.gpu,power.limit,memory.free,utilization.gpu','--format=csv,noheader,nounits').splitlines()
+    rows=run('nvidia-smi','--query-gpu=temperature.gpu,power.limit,enforced.power.limit,memory.free,utilization.gpu','--format=csv,noheader,nounits').splitlines()
     values=[[float(v.strip()) for v in row.split(',')] for row in rows]
-    assert len(values)==2 and all(t<60 and p==150 and free>=14000 and util<10 for t,p,free,util in values), 'Wait for cool idle GPUs at 150W'
+    assert len(values)==2 and all(t<60 and free>=14000 and util<10 for t,_,_,free,util in values), 'Wait for both GPUs to cool below 60 C and become idle'
+    caps = {(requested, enforced) for _,requested,enforced,_,_ in values}
+    assert caps in ({(150,150)}, {(200,200)}), 'Expected both P100s to enforce the same configured 150 W or 200 W policy'
     available=next(int(line.split()[1]) for line in Path('/proc/meminfo').read_text().splitlines() if line.startswith('MemAvailable:'))
     assert available>=8*1024*1024,'Host RAM reserve is unavailable'
 
@@ -120,8 +122,12 @@ with o.open(r,timeout=10) as response:print(response.read().decode())
 
 def replace_module(unit,module,launcher):
     old='-m '+module
-    assert unit.count(old)==1,'Unexpected service launcher; review before deployment'
-    return unit.replace(old,'-I '+str(launcher))
+    if unit.count(old)==1:
+        return unit.replace(old,'-I '+str(launcher))
+    previous = re.compile(r'(?m)^(ExecStart=[^\n]+? -I(?: -I)?) /opt/p100-lab-two-agent-[a-f0-9]{10}/' + re.escape(launcher.name) + r'(?= --config )')
+    rewritten, count = previous.subn(lambda match: match[1] + ' ' + str(launcher), unit)
+    assert count==1,'Unexpected service launcher; review before deployment'
+    return rewritten
 
 
 def configured_python(unit,home='/home/trav'):
@@ -150,7 +156,9 @@ def engine_snapshot(container,configured,attempts=12):
     return items  # An existing unavailable optional engine must not block adding one.
 
 
-def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=0):
+def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=0,*,profile_dir=None,unit_path=None):
+    profile_dir = PROFILE if profile_dir is None else profile_dir
+    unit_path = UNIT if unit_path is None else unit_path
     """Quarantine only this installer's verified, rolled-back, unused artifact.
 
     No recursive deletion or overwrite; all original bytes/permissions survive.
@@ -164,30 +172,36 @@ def preserve_failed_profile(evidence,builder,identifier,owner=1000,report_owner=
     report=json.loads(record.read_text())
     assert report.get('passed') is False and report.get('rollback_verified') is True,'Recovery requires a verified rollback'
     assert report.get('revision')==evidence['revision'],'Recovery revision changed'
-    assert PROFILE.is_dir() and not PROFILE.is_symlink() and PROFILE.stat().st_uid==owner
-    assert not stat.S_IMODE(PROFILE.stat().st_mode)&0o077,'Failed profile permissions changed'
-    assert PROFILE.resolve().parent==(HOME/'inference').resolve(),'Recovery target escaped inference directory'
-    assert not UNIT.exists() and not UNIT.is_symlink(),'An installed unit already refers to this profile'
-    assert {p.name for p in PROFILE.iterdir()}=={'profile.json','inference-key','logs'},'Unexpected files in failed profile; preserve for review'
+    assert profile_dir.is_dir() and not profile_dir.is_symlink() and profile_dir.stat().st_uid==owner
+    assert not stat.S_IMODE(profile_dir.stat().st_mode)&0o077,'Failed profile permissions changed'
+    assert profile_dir.resolve().parent==(HOME/'inference').resolve(),'Recovery target escaped inference directory'
+    assert not unit_path.exists() and not unit_path.is_symlink(),'An installed unit already refers to this profile'
+    assert {p.name for p in profile_dir.iterdir()}=={'profile.json','inference-key','logs'},'Unexpected files in failed profile; preserve for review'
     for name in ('profile.json','inference-key'):
-        path=PROFILE/name;info=path.lstat()
+        path=profile_dir/name;info=path.lstat()
         assert stat.S_ISREG(info.st_mode) and info.st_uid==owner and not stat.S_IMODE(info.st_mode)&0o077
         assert sha(path.read_bytes())==evidence[name+'_sha256'],'Failed profile changed after diagnostic'
-    logs=PROFILE/'logs'
+    logs=profile_dir/'logs'
     assert logs.is_dir() and not logs.is_symlink() and logs.stat().st_uid==owner and not any(logs.iterdir()),'Failed profile has inference logs; review before recovery'
-    key=(PROFILE/'inference-key').read_text().strip()
-    assert json.loads((PROFILE/'profile.json').read_text())==builder(json.loads(BASE.read_text()),PROFILE,key),'Failed artifact differs from the admitted recipe'
-    destination=PROFILE.with_name(PROFILE.name+'.failed-'+identifier)
+    key=(profile_dir/'inference-key').read_text().strip()
+    assert json.loads((profile_dir/'profile.json').read_text())==builder(json.loads(BASE.read_text()),profile_dir,key),'Failed artifact differs from the admitted recipe'
+    destination=profile_dir.with_name(profile_dir.name+'.failed-'+identifier)
     assert not destination.exists() and not destination.is_symlink(),'Recovery archive already exists'
-    PROFILE.rename(destination)
+    profile_dir.rename(destination)
     return destination
 
 
-def apply(package,manifest_sha):
+def apply(package,manifest_sha,*,simultaneous=False,worker_pool=False):
     import fcntl
     import grp
     import pwd
     assert os.geteuid()==0,'Operator installation requires sudo'
+    profile_dir = PROFILE.with_name(PROFILE.name + '-simultaneous') if simultaneous else PROFILE
+    unit_path = UNIT.with_name(UNIT.stem + '-simultaneous.service') if simultaneous else UNIT
+    if worker_pool:
+        profile_dir = PROFILE.with_name('scream-flash-next-worker-pool')
+        unit_path = UNIT.with_name('p100-lab-scream-worker-pool.service')
+    template = 'deploy/' + unit_path.name + '.example'
     assert pwd.getpwnam('trav').pw_uid==1000 and grp.getgrnam('p100-lab-api').gr_gid==10001
     assert not grp.getgrnam('p100-lab-api').gr_mem,'Review API group membership before installation'
     os.umask(0o077)
@@ -201,10 +215,10 @@ def apply(package,manifest_sha):
         assert not p.is_symlink() and sha(p.read_bytes())==digest,'Existing deployment changed; nothing was installed'
     archive=(package/'source.tar').read_bytes()
     assert sha(archive)==manifest['source_sha256'],'Source bundle changed'
-    assert not UNIT.exists() and not UNIT.is_symlink(),'Two-agent unit already exists; no existing work will be overwritten'
+    assert not unit_path.exists() and not unit_path.is_symlink(),'Two-agent unit already exists; no existing work will be overwritten'
     recovery=manifest.get('recover_failed_profile')
-    if PROFILE.exists() or PROFILE.is_symlink():
-        assert recovery is not None,'Two-agent profile already exists; reviewed recovery evidence required'
+    if profile_dir.exists() or profile_dir.is_symlink():
+        assert recovery is not None,'Two-agent profile already exists; review prior deployment before retrying'
     lock=os.open('/run/lock/p100-two-agent-deployment.lock',os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     identifier=uuid.uuid4().hex[:10]
@@ -219,6 +233,18 @@ def apply(package,manifest_sha):
     sys.path.insert(0,str(source/'backend'))
     from lab.adapters import MANAGED_UNITS
     from lab.scream_profiles import build_two_agent_profile,ENGINE_ID,PORT,ALIAS,LABEL,SERVING_PROFILE
+    if simultaneous:
+        from lab.scream_profiles import (
+            SIMULTANEOUS_ENGINE_ID as ENGINE_ID, SIMULTANEOUS_PORT as PORT,
+            SIMULTANEOUS_ALIAS as ALIAS, SIMULTANEOUS_LABEL as LABEL,
+            SIMULTANEOUS_SERVING_PROFILE as SERVING_PROFILE,
+        )
+    if worker_pool:
+        from lab.scream_profiles import (
+            WORKER_POOL_ENGINE_ID as ENGINE_ID, WORKER_POOL_PORT as PORT,
+            WORKER_POOL_ALIAS as ALIAS, WORKER_POOL_LABEL as LABEL,
+            WORKER_POOL_SERVING_PROFILE as SERVING_PROFILE,
+        )
     old_units=[unit for key,unit in MANAGED_UNITS.items() if key!=ENGINE_ID]
     idle(old_units)
     for port in (PORT,):
@@ -238,7 +264,7 @@ def apply(package,manifest_sha):
             for name in run('docker','ps','--format','{{.Names}}').splitlines() if name!=CONTAINER}
     docker_started=run('systemctl','show','docker.service','-p','ActiveEnterTimestampMonotonic','--value')
     fan_pid=properties('p100-lab-fans.service',True)['MainPID']
-    power_before=run('nvidia-smi','--query-gpu=uuid,power.limit,persistence_mode','--format=csv,noheader')
+    power_before=run('nvidia-smi','--query-gpu=uuid,power.limit,enforced.power.limit,persistence_mode','--format=csv,noheader')
     state_before={unit:properties(unit) for unit in old_units}
     baseline=dict(presets=data(CONTAINER,'/api/models')['presets'],
                   benchmarks=data(CONTAINER,'/api/benchmarks')['items'],
@@ -300,7 +326,7 @@ finally:os.unlink(p)
         assert {r['id'] for r in data(container,'/api/native-benchmarks')['items']}==baseline['native_ids'],'Native history changed'
         current=data(container,'/api/fan-controls')
         assert current['enabled']==fan_before['enabled']
-        assert {k:v['mode'] for k,v in current['channels'].items()}=={k:v['mode'] for k,v in fan_before['channels'].items()}
+        assert {k:v['mode'] for k,v in current['channels'].items()}=={k:v['mode'] for k,v in fan_before['channels'].items()}, 'Candidate fan modes differ from production'
         assert rpc(container,'/api/engines',auth=False)['status']==401
         assert rpc(container,'/api/engines/'+ENGINE_ID+'/control',method='POST',body={'action':'start'})['status']==403
 
@@ -310,20 +336,22 @@ finally:os.unlink(p)
         idle(old_units)
         for filename,digest in manifest['expected_files'].items():assert sha(Path(filename).read_bytes())==digest,'Deployment changed during build'
         assert all(sha(Path(p).read_bytes())==value for p,value in compose_hashes.items()),'Compose overlay changed during build'
-        if PROFILE.exists():
-            archived=preserve_failed_profile(recovery,build_two_agent_profile,identifier)
+        if profile_dir.exists():
+            from functools import partial
+            archived=preserve_failed_profile(recovery,partial(build_two_agent_profile,simultaneous=simultaneous,worker_pool=worker_pool),
+                                             identifier,profile_dir=profile_dir,unit_path=unit_path)
             report['preserved_failed_profile']=str(archived)
             print('Preserved failed profile: '+str(archived),flush=True)
-        PROFILE.mkdir(mode=0o700);os.chown(PROFILE,1000,1000)
-        (PROFILE/'logs').mkdir(mode=0o700);os.chown(PROFILE/'logs',1000,1000)
+        profile_dir.mkdir(mode=0o700);os.chown(profile_dir,1000,1000)
+        (profile_dir/'logs').mkdir(mode=0o700);os.chown(profile_dir/'logs',1000,1000)
         key=secrets.token_urlsafe(48)
-        profile=build_two_agent_profile(json.loads(BASE.read_text()),PROFILE,key)
-        atomic(PROFILE/'profile.json',json.dumps(profile,indent=2).encode(),0o600,1000,1000)
-        atomic(PROFILE/'inference-key',(key+'\n').encode(),0o600,1000,1000)
-        contents=(source/'deploy/p100-lab-scream-two-agent.service.example').read_bytes()
-        atomic(UNIT,contents,0o644,1000,1000);created_unit=True
-        config={**agent_config,ENGINE_ID:dict(unit_file=str(UNIT),unit_sha256=sha(contents),
-            endpoint=f'http://127.0.0.1:{PORT}',upstream_token_file=str(PROFILE/'inference-key'),
+        profile=build_two_agent_profile(json.loads(BASE.read_text()),profile_dir,key,simultaneous=simultaneous,worker_pool=worker_pool)
+        atomic(profile_dir/'profile.json',json.dumps(profile,indent=2).encode(),0o600,1000,1000)
+        atomic(profile_dir/'inference-key',(key+'\n').encode(),0o600,1000,1000)
+        contents=(source/template).read_bytes()
+        atomic(unit_path,contents,0o644,1000,1000);created_unit=True
+        config={**agent_config,ENGINE_ID:dict(unit_file=str(unit_path),unit_sha256=sha(contents),
+            endpoint=f'http://127.0.0.1:{PORT}',upstream_token_file=str(profile_dir/'inference-key'),
             model_label=LABEL,serving_profile=SERVING_PROFILE)}
         new_config=runtime/'agent-config.json';atomic(new_config,json.dumps(config,indent=2).encode(),0o640,0,10001)
         assert {k:v for k,v in json.loads(new_config.read_text()).items() if k!=ENGINE_ID}==agent_config,'Existing admitted configuration changed'
@@ -338,7 +366,7 @@ finally:os.unlink(p)
         new_agent=new_agent.replace(str(config_path),str(new_config))
         new_gateway=replace_module(gateway_text,'lab.inference_gateway',runtime/'gateway.py')
         routes=json.loads(json.dumps(old_routes))
-        routes['upstreams'][ENGINE_ID]=dict(url=f'http://127.0.0.1:{PORT}',key_file=str(PROFILE/'inference-key'))
+        routes['upstreams'][ENGINE_ID]=dict(url=f'http://127.0.0.1:{PORT}',key_file=str(profile_dir/'inference-key'))
         routes['models'][ALIAS]=dict(engine=ENGINE_ID,name=LABEL,context=262144,max_output=8192,reasoning=True,vision=True)
         test_routes=runtime/'gateway-routes.json';atomic(test_routes,json.dumps(routes).encode(),0o600,1000,1000)
         validation=f"import sys,json;sys.path.insert(0,{str(source/'backend')!r});from lab.inference_gateway import Configuration,create_app;create_app(Configuration.model_validate(json.load(open({str(test_routes)!r}))))"
@@ -375,8 +403,8 @@ finally:os.unlink(p)
             except Exception:
                 if attempt==29:raise
                 time.sleep(1)
-        print('Authenticated profile, queued/cache metadata, denied controls and preserved history verified.',flush=True)
-        atomic(overlay,json.dumps({'services':{'lab':{'image':image,'labels':{'p100.lab.two-agent-profile':manifest['revision']}}}},indent=2).encode(),0o644)
+        print('Authenticated profile, slot/cache metadata, denied controls and preserved history verified.',flush=True)
+        atomic(overlay,json.dumps({'services':{'lab':{'image':image,'labels':{'p100.lab.'+ENGINE_ID+'-profile':manifest['revision']}}}},indent=2).encode(),0o644)
         files=[*old_files,str(overlay)]
         run(*compose(files),'config','--quiet')
         idle(old_units)
@@ -387,12 +415,12 @@ finally:os.unlink(p)
         assert properties('p100-lab-fans.service',True)['MainPID']==fan_pid
         assert run('systemctl','show','docker.service','-p','ActiveEnterTimestampMonotonic','--value')==docker_started
         assert all(json.loads(run('docker','inspect',name))[0]['State']['StartedAt']==value for name,value in others.items())
-        assert run('nvidia-smi','--query-gpu=uuid,power.limit,persistence_mode','--format=csv,noheader')==power_before
+        assert run('nvidia-smi','--query-gpu=uuid,power.limit,enforced.power.limit,persistence_mode','--format=csv,noheader')==power_before
         assert sha(BASE.read_bytes())==manifest['expected_files'][str(BASE)] and sha(ORIGINAL_512.read_bytes())==manifest['expected_files'][str(ORIGINAL_512)]
         assert sha(history.read_bytes())==history_sha,'Read-only history source changed'
         atomic(MARKER,(manifest['revision']+'\n').encode(),*saved[MARKER][1:])
         report['passed']=True
-        print('Two-agent queued 256K option installed and left stopped. Existing 512K option, tokens, history, fan service and 150W policy preserved.',flush=True)
+        print(f'{LABEL} installed and left stopped.',flush=True)
         print('Private backup/report: '+str(backup),flush=True)
     except BaseException as error:
         import traceback
@@ -401,7 +429,7 @@ finally:os.unlink(p)
         atomic(backup/'failure.txt',diagnostic.encode(),0o600)
         report['error_type']=type(error).__name__
         try:
-            if created_unit:user('/usr/bin/systemctl','--user','stop',UNIT.name)
+            if created_unit:user('/usr/bin/systemctl','--user','stop',unit_path.name)
             if switched:run(*compose(old_files),'up','-d','--no-build','--no-deps','--pull','never','--wait','--wait-timeout','90','lab',timeout=150)
             if changed:
                 for path,value in saved.items():atomic(path,*value)
@@ -409,8 +437,8 @@ finally:os.unlink(p)
                 run('systemctl','restart','p100-lab-engine-agent.service')
                 user('/usr/bin/systemctl','--user','restart','p100-inference-gateway.service')
             if created_unit:
-                assert sha(UNIT.read_bytes())==sha((source/'deploy/p100-lab-scream-two-agent.service.example').read_bytes())
-                UNIT.unlink();user('/usr/bin/systemctl','--user','daemon-reload')
+                assert sha(unit_path.read_bytes())==sha((source/template).read_bytes())
+                unit_path.unlink();user('/usr/bin/systemctl','--user','daemon-reload')
             report['rollback_verified']=not changed or all(p.read_bytes()==value[0] for p,value in saved.items())
             print('Previous dashboard and integration restored; no inference engine was started.',flush=True)
         except Exception:
@@ -426,15 +454,21 @@ finally:os.unlink(p)
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply',action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--simultaneous',action='store_true')
+    modes.add_argument('--worker-pool',action='store_true')
     parser.add_argument('--window-confirmed',action='store_true')
     parser.add_argument('--package',type=Path)
     parser.add_argument('--manifest-sha')
     args=parser.parse_args()
     if not args.apply:
-        print(json.dumps(PLAN,indent=2));return
+        plan = {**PLAN, 'engine': 'scream-two-agent-simultaneous', 'generation_slots': 2} if args.simultaneous else PLAN
+        if args.worker_pool:
+            plan = {**PLAN, 'engine': 'scream-worker-pool', 'generation_slots': 4, 'conversation_cache_mib': 24576}
+        print(json.dumps(plan,indent=2));return
     if not args.window_confirmed or not args.package or not args.manifest_sha or len(args.manifest_sha)!=64:
         parser.error('Apply requires an explicit idle window, package and reviewed manifest SHA-256')
-    try:apply(args.package.resolve(),args.manifest_sha)
+    try:apply(args.package.resolve(),args.manifest_sha,simultaneous=args.simultaneous,worker_pool=args.worker_pool)
     except Exception as error:
         detail=str(error) if isinstance(error,(AssertionError,RuntimeError)) else type(error).__name__
         print('Installation refused or stopped: '+detail+'; inspect the private report if created.',flush=True)

@@ -1,8 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 
 export type ControlState = { enabled: boolean; available: boolean; version?: string;
-  safety_override?: string | null; channels: Record<string, { mode: number; pwm: number; rpm: number }> };
-type Change = { channel: string; mode: 'full' | 'auto' | 'manual' } | { channel: string; pwm: number };
+  custom_available?: boolean; safety_override?: string | null;
+  channels: Record<string, { mode: number; pwm: number; rpm: number; custom?: boolean }> };
+type Mode = 'full' | 'auto' | 'manual' | 'custom';
+type Change = { channel: string; mode: Mode } | { channel: string; pwm: number };
+
+const modeOptions: { mode: Mode; label: string }[] = [
+  { mode: 'full', label: 'Full' }, { mode: 'auto', label: 'Auto' },
+  { mode: 'manual', label: 'Manual' }, { mode: 'custom', label: 'Custom' },
+];
+const hardwareModes: Partial<Record<number, Mode>> = { 0: 'full', 1: 'manual', 2: 'auto' };
 
 export function useFanControls(token: string, stale: boolean) {
   const [state, setState] = useState<ControlState | null>(null);
@@ -73,12 +81,14 @@ export function useFanControls(token: string, stale: boolean) {
     editable: unlocked && !busy && !stale && state?.available === true && Date.now() - received.current <= 5000 };
 }
 
-export function FanControl({ channel, mode, pwm, editable, busy, change }: {
+export function FanControl({ channel, mode, pwm, custom, customAvailable, editable, busy, change }: {
   channel: string; mode?: number | null; pwm?: number | null; editable: boolean; busy: boolean;
+  custom?: boolean; customAvailable?: boolean;
   change: (value: Change) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<number | null>(null);
-  const manual = mode === 1;
+  const selected = custom ? 'custom' : mode == null ? undefined : hardwareModes[mode];
+  const manual = selected === 'manual';
   const valid = pwm != null && Number.isInteger(pwm) && pwm >= 0 && pwm <= 255;
   const active = editable && !busy && valid && mode != null;
   async function commit(value: number) {
@@ -88,10 +98,10 @@ export function FanControl({ channel, mode, pwm, editable, busy, change }: {
   }
   return <div className="fan-controls">
     <div role="radiogroup" aria-label={channel + ' operating mode'} className="fan-mode-switch">
-      {(['full', 'auto', 'manual'] as const).map((name, index) => <button type="button" role="radio" key={name}
-        aria-checked={mode === [0, 2, 1][index]} disabled={!active}
-        onClick={() => { if (mode !== [0, 2, 1][index]) { setDraft(null); void change({ channel, mode: name }); } }}>
-        {name === 'full' ? 'Full' : name === 'auto' ? 'Auto' : 'Manual'}
+      {modeOptions.filter(option => option.mode !== 'custom' || customAvailable).map(option => <button type="button" role="radio" key={option.mode}
+        aria-checked={selected === option.mode} disabled={!active}
+        onClick={() => { if (selected !== option.mode) { setDraft(null); void change({ channel, mode: option.mode }); } }}>
+        {option.label}
       </button>)}
     </div>
     <label>{channel} output <output>{valid ? (draft ?? pwm) + ' / 255' : 'Unavailable'}</output>
@@ -103,7 +113,8 @@ export function FanControl({ channel, mode, pwm, editable, busy, change }: {
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) void commit(event.currentTarget.valueAsNumber); }}
         onBlur={event => { if (draft !== null) void commit(event.currentTarget.valueAsNumber); }} />
     </label>
-    <p className="muted">{manual ? 'Release the slider to apply. Output level is not an RPM target.'
+    <p className="muted">{custom ? `Follows GPU ${channel === 'fan1' ? '0' : '1'} temperature. Full speed at 72°C.`
+      : manual ? 'Release the slider to apply. Output level is not an RPM target.'
       : mode === 0 ? 'Full-speed override active; the slider shows the stored duty register.'
       : 'Live output; editing is available in Manual mode.'}</p>
   </div>;

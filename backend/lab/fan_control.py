@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 class Change(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True)
     channel: Literal['fan1', 'fan2']
-    mode: Literal['full', 'auto', 'manual'] | None = None
+    mode: Literal['full', 'auto', 'manual', 'custom'] | None = None
     pwm: int | None = Field(default=None, ge=0, le=255)
     version: str = Field(pattern=r'^[0-9a-f]{32}:[0-9]{1,12}$')
     confirmed: StrictBool

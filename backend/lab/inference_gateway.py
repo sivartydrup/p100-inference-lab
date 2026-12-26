@@ -2,9 +2,11 @@
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+from contextlib import suppress
 import hmac
 import ipaddress
 import json
+import logging
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -17,6 +19,10 @@ import uvicorn
 
 from .adapters import ENGINE_IDS
 from .engine_agent import secret
+from .inference_telemetry import RequestTelemetry, ResponseObserver, publish
+from .model_lifecycle import LifecycleConfig, ModelLifecycle
+
+logger = logging.getLogger(__name__)
 
 class Upstream(BaseModel):
     model_config = ConfigDict(extra='forbid')
@@ -39,7 +45,7 @@ class Model(BaseModel):
     model_config = ConfigDict(extra='forbid')
     engine: str
     name: str = Field(min_length=1, max_length=160)
-    context: int = Field(ge=512, le=1_000_000)
+    context: int = Field(ge=512, le=1_048_576)
     max_output: int = Field(gt=0, le=65536)
     reasoning: bool = False
     vision: bool = False
@@ -50,14 +56,20 @@ class Configuration(BaseModel):
     key_file: Path
     upstreams: dict[str, Upstream]
     models: dict[str, Model]
+    lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
 
 
-def error(status, message, code):
+def error(status, message, code, *, headers=None):
     return JSONResponse({'error': {'message': message, 'type': 'invalid_request_error' if status < 500
-                                   else 'server_error', 'code': code}}, status_code=status)
+                                   else 'server_error', 'code': code}}, status_code=status, headers=headers)
 
 
-def create_app(config, *, transport=None):
+def lifecycle_response(failure):
+    headers = {'Retry-After': str(failure.retry_after)} if failure.retry_after is not None else None
+    return error(failure.status_code, failure.message, failure.code, headers=headers)
+
+
+def create_app(config, *, transport=None, telemetry_file=None):
     key = secret(config.key_file).encode()
     upstream_keys = {name: secret(upstream.key_file) for name, upstream in config.upstreams.items()}
     if (not config.models or set(config.upstreams) - set(ENGINE_IDS) or
@@ -65,13 +77,62 @@ def create_app(config, *, transport=None):
                 for model in config.models.values()) or
             any(hmac.compare_digest(key, value.encode()) for value in upstream_keys.values())):
         raise ValueError('Invalid gateway routes or overlapping credentials')
+    lifecycle_api_token = lifecycle_control_token = None
+    if config.lifecycle.enabled:
+        if set(config.lifecycle.models) - set(config.models):
+            raise ValueError('Lifecycle preflight references unknown models')
+        if config.lifecycle.controller == 'dashboard':
+            lifecycle_api_token = secret(config.lifecycle.api_token_file)
+            lifecycle_control_token = secret(config.lifecycle.control_token_file)
+            secrets = [key.decode(), lifecycle_api_token, lifecycle_control_token, *upstream_keys.values()]
+            if len({value.encode() if isinstance(value, str) else value for value in secrets}) != len(secrets):
+                raise ValueError('Lifecycle credentials must be distinct')
+            if not 32 <= len(lifecycle_control_token) <= 512:
+                raise ValueError('Invalid lifecycle control token')
+
+    telemetry = (RequestTelemetry(history_file=telemetry_file.with_name('requests-history.json'))
+                 if telemetry_file is not None else None)
+
+    async def publish_snapshots():
+        failed = False
+        while True:
+            try:
+                await asyncio.to_thread(publish, telemetry_file, telemetry.snapshot())
+                failed = False
+            except OSError:
+                if not failed:
+                    logger.warning('Could not publish inference request telemetry')
+                failed = True
+            await asyncio.sleep(1)
 
     @asynccontextmanager
     async def lifespan(app):
         async with httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False,
                                      timeout=httpx.Timeout(1800, connect=3, pool=3)) as client:
             app.state.client = client
-            yield
+            lifecycle = None
+            if config.lifecycle.enabled:
+                lifecycle = ModelLifecycle(
+                    config.lifecycle,
+                    models={alias: (model.engine, model.name) for alias, model in config.models.items()},
+                    upstreams={engine: (upstream.url, upstream_keys[engine])
+                               for engine, upstream in config.upstreams.items()},
+                    client=client,
+                    telemetry=telemetry,
+                    api_token=lifecycle_api_token,
+                    control_token=lifecycle_control_token,
+                )
+            app.state.lifecycle = lifecycle
+            publisher = asyncio.create_task(publish_snapshots()) if telemetry is not None else None
+            try:
+                yield
+            finally:
+                if lifecycle is not None:
+                    await lifecycle.close()
+                if publisher is not None:
+                    publisher.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await publisher
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -110,6 +171,7 @@ def create_app(config, *, transport=None):
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 pass
         rows = []
+        lifecycle = app.state.lifecycle
         for alias, model in config.models.items():
             context = model.context
             live = snapshots.get(model.engine, {}).get(alias)
@@ -123,6 +185,8 @@ def create_app(config, *, transport=None):
             rows.append({'id': alias, 'object': 'model', 'created': 0, 'owned_by': 'p100',
                          'name': model.name, 'engine': model.engine,
                          'available': live is not None,
+                         'loaded': live is not None,
+                         'loading': bool(lifecycle is not None and lifecycle.is_loading(alias)),
                          'max_model_len': context,
                          'limits': {'max_output_tokens': min(model.max_output, context - 1)},
                          'reasoning': model.reasoning,
@@ -130,6 +194,13 @@ def create_app(config, *, transport=None):
                                           'output_modalities': ['text']},
                          'supported_endpoint_types': ['openai']})
         return {'object': 'list', 'data': rows}
+
+    @app.get('/api/model-lifecycle')
+    async def model_lifecycle_status():
+        lifecycle = app.state.lifecycle
+        if lifecycle is None:
+            return {'enabled': False, 'phase': 'disabled', 'switching': False}
+        return lifecycle.status()
 
     @app.post('/v1/chat/completions')
     async def chat(request: Request):
@@ -148,32 +219,117 @@ def create_app(config, *, transport=None):
         model = config.models.get(alias)
         if model is None:
             return error(404, 'Unknown model ID.', 'model_not_found')
-        if alias not in await current_models(model.engine):
-            return error(503, f'{model.name} is offline. Select and start its engine in P100 Inference Lab.',
-                         'model_unavailable')
+        lifecycle = app.state.lifecycle
+        if lifecycle is not None:
+            admission = await lifecycle.admit(alias, model.engine)
+            if admission.error is not None:
+                return lifecycle_response(admission.error)
+            observation = admission.observation
+        else:
+            if alias not in await current_models(model.engine):
+                return error(503, f'{model.name} is offline. Select and start its engine in P100 Inference Lab.',
+                             'model_unavailable')
+            observation = telemetry.begin(model.engine, alias) if telemetry is not None else None
         upstream = config.upstreams[model.engine]
         query = app.state.client.build_request('POST', upstream.url + '/v1/chat/completions',
                                                content=bytes(body), headers={
                                                    **request_headers(model.engine), 'Content-Type': 'application/json'})
+
+        def finish(status):
+            if observation is not None:
+                telemetry.finish(observation, status)
+
         try:
             response = await app.state.client.send(query, stream=True)
         except httpx.HTTPError:
+            finish('failed')
             return error(502, 'The engine connection failed.', 'engine_connection_failed')
+        except asyncio.CancelledError:
+            finish('interrupted')
+            raise
         if not 200 <= response.status_code < 500 or 300 <= response.status_code < 400:
+            finish('failed')
             await response.aclose()
             return error(502, 'The engine could not complete the request.', 'engine_error')
+
+        media_type = response.headers.get('content-type', 'application/json')
+        event_stream = media_type.partition(';')[0].strip().lower() == 'text/event-stream'
+        observer = ResponseObserver(observation, streaming=event_stream) if observation is not None else None
+        slot_task = None
+        if (observation is not None and telemetry is not None and event_stream
+                and 200 <= response.status_code < 300 and model.engine != 'everflow'):
+            async def poll_slots():
+                while True:
+                    await asyncio.sleep(0.5)
+                    if telemetry.active.get(observation.summary.id) is not observation:
+                        return
+                    if telemetry.active_count_for(model.engine) != 1:
+                        continue
+                    slots = None
+                    try:
+                        slot_response = await app.state.client.get(
+                            upstream.url + '/slots',
+                            headers=request_headers(model.engine), timeout=2)
+                        slot_response.raise_for_status()
+                        slots = slot_response.json()
+                    except (httpx.HTTPError, ValueError):
+                        slots = None
+                    handled = False
+                    if slots is not None and telemetry.active.get(observation.summary.id) is observation:
+                        handled = observation.observe_slots(slots)
+                    if not handled and telemetry.active.get(observation.summary.id) is observation:
+                        try:
+                            metrics_response = await app.state.client.get(
+                                upstream.url + '/metrics',
+                                headers=request_headers(model.engine), timeout=2)
+                            metrics_response.raise_for_status()
+                            if 'json' in metrics_response.headers.get('content-type', '').lower():
+                                metrics = metrics_response.json()
+                                live = metrics.get('live') if isinstance(metrics, dict) else None
+                                if isinstance(live, dict):
+                                    observation.observe_strata_live(live)
+                        except (httpx.HTTPError, ValueError):
+                            pass
+            slot_task = asyncio.create_task(poll_slots())
+
+        async def close():
+            if slot_task is not None:
+                slot_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await slot_task
+            if observation is not None:
+                if response.is_error or observation.upstream_error:
+                    finish('failed')
+                elif observation.stream_finished:
+                    finish('completed')
+                else:
+                    finish('interrupted')
+            await response.aclose()
 
         async def stream():
             try:
                 async for chunk in response.aiter_bytes():
+                    if observer is not None:
+                        observer.feed(chunk)
                     yield chunk
+                if observer is not None:
+                    observer.finish()
+                    if response.is_error or observation.upstream_error:
+                        finish('failed')
+                    elif event_stream and not observation.stream_finished:
+                        finish('interrupted')
+                    else:
+                        finish('completed')
+            except httpx.HTTPError:
+                finish('failed')
+                raise
             finally:
-                await response.aclose()
+                await close()
 
-        headers = {'Content-Type': response.headers.get('content-type', 'application/json'),
+        headers = {'Content-Type': media_type,
                    'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'}
         return StreamingResponse(stream(), status_code=response.status_code, headers=headers,
-                                 background=BackgroundTask(response.aclose))
+                                 background=BackgroundTask(close))
 
     return app
 
@@ -183,12 +339,14 @@ def main():
     parser.add_argument('--config', type=Path, required=True)
     parser.add_argument('--host', default='127.0.0.1')
     parser.add_argument('--port', type=int, default=8090)
+    parser.add_argument('--telemetry-file', type=Path)
     args = parser.parse_args()
     address = ipaddress.IPv4Address(args.host)
     if address.is_unspecified or not address.is_private:
         parser.error('Bind to a specific private IPv4 address.')
     config = Configuration.model_validate_json(args.config.read_bytes())
-    uvicorn.run(create_app(config), host=str(address), port=args.port, access_log=False)
+    uvicorn.run(create_app(config, telemetry_file=args.telemetry_file), host=str(address), port=args.port,
+                access_log=False)
 
 
 if __name__ == '__main__':

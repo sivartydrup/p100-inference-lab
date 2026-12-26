@@ -51,11 +51,11 @@ for (const stale of [false, true]) {
     await page.goto('/');
     await page.getByLabel('Access token').fill(token);
     await page.getByRole('button', { name: 'Connect', exact: true }).click();
-    await expect(page.getByLabel('Telemetry connection')).toContainText('polling every 5 seconds');
-    expect(streams).toBeGreaterThan(0);
+    await expect.poll(() => streams).toBeGreaterThan(0);
+    await expect(page.locator('.topbar-status')).toHaveAttribute('title', /polling/i);
     await expect(page.getByText(stale ? '12%' : '42%', { exact: true })).toBeVisible();
     if (stale) await expect(page.getByText('42%', { exact: true })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Disconnect & clear token' }).click();
+    await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
     const stopped = streams;
     await page.waitForTimeout(2_200);
     expect(streams).toBe(stopped);

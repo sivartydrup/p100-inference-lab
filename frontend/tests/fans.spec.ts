@@ -11,6 +11,42 @@ const fans = {
   ],
 };
 
+test('Custom mode follows each GPU and can be selected independently', async ({ page }) => {
+  const channels = { fan1: { mode: 1, pwm: 105, rpm: 2900, custom: true },
+    fan2: { mode: 1, pwm: 65, rpm: 2000, custom: false } };
+  const credential = 'curve-control-passphrase-verified';
+  const changes: unknown[] = [];
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const key = request.url().split('/').pop()!;
+    if (key === 'fan-controls') {
+      if (request.method() === 'POST') {
+        expect(request.headers()['x-lab-engine-token']).toBe(credential);
+        changes.push(request.postDataJSON());
+        channels.fan2.custom = true;
+      }
+      return route.fulfill({ json: { enabled: true, available: true, custom_available: true,
+        version: 'a'.repeat(32) + ':' + changes.length, channels } });
+    }
+    await route.fulfill({ json: key === 'system' ? { ...(fixture.system as object), fans } : fixture[key] });
+  });
+  await page.goto('/');
+  await page.getByLabel('Access token').fill(token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
+  await page.getByLabel('Fan control token').fill(credential);
+  await page.getByRole('button', { name: 'Unlock fan controls' }).click();
+  const first = page.getByRole('radiogroup', { name: 'fan1 operating mode' });
+  const second = page.getByRole('radiogroup', { name: 'fan2 operating mode' });
+  await expect(first.getByRole('radio', { name: 'Custom' })).toBeChecked();
+  await expect(page.getByRole('slider', { name: 'fan1 output' })).toBeDisabled();
+  await expect(page.getByRole('slider', { name: 'fan2 output' })).toBeEnabled();
+  await second.getByRole('radio', { name: 'Custom' }).click();
+  await expect(second.getByRole('radio', { name: 'Custom' })).toBeChecked();
+  await expect(page.getByRole('slider', { name: 'fan2 output' })).toBeDisabled();
+  expect(changes).toEqual([{ channel: 'fan2', mode: 'custom', version: 'a'.repeat(32) + ':0', confirmed: true }]);
+});
+
 test('fan readings distinguish zero, missing, stale and disappearing channels', async ({ page }) => {
   await page.clock.install();
   let current = fans;
@@ -25,6 +61,7 @@ test('fan readings distinguish zero, missing, stale and disappearing channels', 
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring', exact: true });
   await expect(panel.getByText('4,245 RPM', { exact: true })).toBeVisible();
   await expect(panel.getByText('0 RPM', { exact: true })).toHaveCount(0);
@@ -59,6 +96,7 @@ test('mock fan readings are labelled and fit a mobile screen', async ({ page }) 
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring', exact: true });
   await expect(panel.getByText('Simulated fan readings', { exact: false })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -85,6 +123,7 @@ test('fan RPM follows the authenticated stream and clears when sensors disappear
   await page.goto('/');
   await page.getByLabel('Access token').fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring', exact: true });
   await expect(panel.getByText('4,800 RPM', { exact: true })).toBeVisible();
   await page.clock.fastForward(2100);

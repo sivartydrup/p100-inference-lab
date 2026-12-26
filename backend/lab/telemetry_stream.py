@@ -65,28 +65,43 @@ class TelemetryHub:
             except RuntimeError:
                 self.clients.pop(key, None)
 
+    def _refresh_locked(self):
+        with self.lock:
+            if self.closed:
+                raise TelemetryUnavailable('Telemetry closed')
+            if time.monotonic()-self.attempted < self.interval:
+                return
+            self.attempted = time.monotonic()
+        try:
+            value = self.sample()
+            json.dumps(value, allow_nan=False)  # Refuse non-finite or malformed samples.
+            failed = False
+        except Exception:
+            value, failed = None, True
+        with self.lock:
+            self.value, self.failed = value, failed
+            self.created = time.monotonic()
+            self.sequence += 1
+            self._publish()
+
     def refresh(self):
         with self.sampling:
-            with self.lock:
-                if self.closed:
-                    raise TelemetryUnavailable('Telemetry closed')
-                if time.monotonic()-self.attempted < self.interval:
-                    return
-                self.attempted = time.monotonic()
-            try:
-                value = self.sample()
-                json.dumps(value, allow_nan=False)  # Refuse non-finite or malformed samples.
-                failed = False
-            except Exception:
-                value, failed = None, True
-            with self.lock:
-                self.value, self.failed = value, failed
-                self.created = time.monotonic()
-                self.sequence += 1
-                self._publish()
+            self._refresh_locked()
 
     def get(self):
-        self.refresh()
+        with self.lock:
+            event = self._event()
+            has_value = self.value is not None and not self.failed
+        if self.sampling.acquire(blocking=False):
+            try:
+                self._refresh_locked()
+            finally:
+                self.sampling.release()
+        elif not has_value:
+            with self.sampling:
+                self._refresh_locked()
+        else:
+            return self.frame(event)
         with self.lock:
             event = self._event()
         return self.frame(event)

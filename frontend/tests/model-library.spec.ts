@@ -39,6 +39,7 @@ test('save and reuse an approved model preset, then explicitly stage it with the
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   const engines = page.getByRole('region', { name: 'Engine services' });
   const engine = library.getByRole('combobox', { name: 'Engine', exact: true });
@@ -84,6 +85,7 @@ for (const [engine, alias, name, quantization, context] of [
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   await expect(library.getByRole('combobox', { name: 'Engine', exact: true })).toHaveValue(engine);
   await expect(library.getByRole('combobox', { name: 'Approved model' })).toHaveValue(alias);
@@ -98,8 +100,9 @@ for (const [engine, alias, name, quantization, context] of [
   expect(config.models[0]).toMatchObject({ id: alias, contextWindow: context, maxTokens: 4096, input: ['text', 'image'] });
 });
 
-test('two-agent queued profile coexists with 512K and exports separate non-thinking settings', async ({ page }) => {
+test('Scream profiles coexist and the worker pool exports both role budgets', async ({ page }) => {
   const alias = 'scream-flash-next-iq3-s-two-agent';
+  const workerAlias = 'scream-flash-next-iq3-s-worker-pool';
   const services = [
     { id: 'scream-512k', configured_model: 'Flash Next 512K', serving_profile: {
       alias: 'scream-flash-next-iq3-s-512k', quantization: 'IQ3_S', context: 524288,
@@ -107,6 +110,9 @@ test('two-agent queued profile coexists with 512K and exports separate non-think
     { id: 'scream-two-agent', configured_model: 'Flash Next Two Agents — Queued 256K', serving_profile: {
       alias, quantization: 'IQ3_S', context: 262144, max_output: 8192, reasoning: true, vision: true,
       generation_slots: 1, conversation_cache_mib: 12288, client_default_thinking: false } },
+    { id: 'scream-worker-pool', configured_model: 'Flash Next Orchestrator + Worker Pool', serving_profile: {
+      alias: workerAlias, quantization: 'IQ3_S', context: 262144, max_output: 8192, reasoning: true, vision: true,
+      generation_slots: 4, conversation_cache_mib: 24576, client_default_thinking: false } },
   ].map(item => ({ ...item, state: 'inactive', controls_available: true, ready: false,
     unit: `p100-lab-${item.id}.service` }));
   await page.route('**/api/**', route => {
@@ -116,6 +122,7 @@ test('two-agent queued profile coexists with 512K and exports separate non-think
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   await library.getByRole('combobox', { name: 'Engine', exact: true }).selectOption('scream-two-agent');
   await expect(library.getByText('1 — model requests queue')).toBeVisible();
@@ -136,6 +143,14 @@ test('two-agent queued profile coexists with 512K and exports separate non-think
   config = JSON.parse(await readFile((await download.path())!, 'utf8')).providers;
   expect(config.p100.models[0]).toMatchObject({ contextWindow: 524288, maxTokens: 8192, reasoning: true });
   expect(config.p100.models[0].compat).toBeUndefined();
+  await library.getByRole('combobox', { name: 'Engine', exact: true }).selectOption('scream-worker-pool');
+  await expect(library.getByText('24 GiB', { exact: true })).toBeVisible();
+  event = page.waitForEvent('download');
+  await library.getByRole('button', { name: 'Download Oh My Pi preset' }).click();
+  download = await event;
+  config = JSON.parse(await readFile((await download.path())!, 'utf8')).providers;
+  expect(config['p100-' + workerAlias].models[0]).toMatchObject({ id: workerAlias, contextWindow: 262144 });
+  expect(config['p100-' + workerAlias + '-worker'].models[0]).toMatchObject({ id: workerAlias, contextWindow: 131072 });
 });
 
 test('reviewed fast and reasoning profiles export distinct client settings without credentials or host paths', async ({ page }) => {
@@ -159,6 +174,7 @@ test('reviewed fast and reasoning profiles export distinct client settings witho
   await page.goto('/');
   await page.getByLabel('Access token', { exact: true }).fill(token);
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await page.getByRole('button', { name: 'Services & models', exact: true }).click();
   const library = page.getByRole('region', { name: 'Model library' });
   for (const mode of ['Fast', 'Reasoning']) {
     await library.getByLabel('Approved model').selectOption('flash-next-' + mode.toLowerCase());

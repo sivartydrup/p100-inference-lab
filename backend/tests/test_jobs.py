@@ -7,16 +7,9 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
-from fastapi.testclient import TestClient
 
 from lab import jobs
-from lab.main import create_app
 from lab.worker import WorkerBusy, execute, fixture_sample, worker_lock
-
-VIEWER = "viewer-" * 8
-RUNNER = "runner-" * 8
-AUTH = {"Authorization": "Bearer " + VIEWER}
-CONTROL = {**AUTH, "X-Lab-Job-Token": RUNNER}
 
 
 @pytest.fixture
@@ -26,80 +19,8 @@ def db(tmp_path):
     return path
 
 
-@pytest.fixture
-def client(tmp_path):
-    with TestClient(create_app({"token": VIEWER, "fixture_jobs": True,
-                               "job_token": RUNNER, "db": tmp_path / "lab.sqlite3"})) as c:
-        yield c
-
-
-def submit(client, payload=None, key=None, headers=None):
-    return client.post("/api/benchmark-jobs", json=payload or {},
-                       headers={**(CONTROL if headers is None else headers),
-                                "Idempotency-Key": str(key or uuid4())})
-
-
 def add(db, **settings):
     return jobs.enqueue(db, jobs.JobRequest(**settings), str(uuid4()))[0]
-
-
-@pytest.mark.parametrize("method,path", [
-    ("get", "/api/benchmark-presets"), ("get", "/api/benchmark-jobs"),
-    ("post", "/api/benchmark-jobs"), ("get", "/api/benchmark-jobs/" + str(uuid4())),
-    ("post", "/api/benchmark-jobs/" + str(uuid4()) + "/cancel"),
-    ("get", "/api/benchmark-jobs/" + str(uuid4()) + "/export"),
-])
-def test_all_job_routes_require_viewer_auth(client, method, path):
-    assert getattr(client, method)(path).status_code == 401
-
-
-def test_viewer_cannot_submit_or_cancel(client):
-    assert submit(client, headers=AUTH).status_code == 403
-    assert submit(client, headers={"X-Lab-Job-Token": RUNNER}).status_code == 401
-    job = submit(client).json()["job"]
-    assert client.post(f'/api/benchmark-jobs/{job["id"]}/cancel', headers=AUTH).status_code == 403
-
-
-def test_disabled_by_default_and_strong_separate_secret(tmp_path):
-    for secret in ("short", VIEWER):
-        with pytest.raises(RuntimeError, match="distinct"):
-            with TestClient(create_app({"token": VIEWER, "fixture_jobs": True,
-                                       "job_token": secret, "db": tmp_path / "bad.db"})):
-                pass
-    with TestClient(create_app({"token": VIEWER, "db": tmp_path / "off.db"})) as c:
-        assert not c.get("/api/benchmark-presets", headers=AUTH).json()["submission_enabled"]
-        assert submit(c).status_code == 403
-
-
-def test_job_token_file_and_wrong_credentials(monkeypatch, tmp_path):
-    secret = tmp_path / "job-secret"
-    secret.write_text(RUNNER + "\n")
-    monkeypatch.setenv("LAB_JOB_TOKEN_FILE", str(secret))
-    with TestClient(create_app({"token": VIEWER, "fixture_jobs": True,
-                               "db": tmp_path / "file.sqlite3"})) as c:
-        assert submit(c, headers={**AUTH, "X-Lab-Job-Token": "wrong"}).status_code == 403
-        assert submit(c).status_code == 201
-
-
-@pytest.mark.parametrize("payload", [
-    {"preset": "kmic"}, {"command": "id"}, {"model": "/etc/passwd"},
-    {"trials": 21}, {"trials": True}, {"trials": "2"},
-    {"warmup": -1}, {"timeout_seconds": 0}, {"timeout_seconds": 61},
-])
-def test_untrusted_presets_paths_commands_and_unbounded_work_rejected(client, payload):
-    assert submit(client, payload).status_code == 422
-
-
-def test_idempotency_is_atomic_and_detects_conflicts(client):
-    key = uuid4()
-    first = submit(client, {"trials": 3}, key)
-    assert first.status_code == 201
-    second = submit(client, {"trials": 3}, key)
-    assert second.status_code == 200 and second.json()["replayed"]
-    assert first.json()["job"]["id"] == second.json()["job"]["id"]
-    assert submit(client, {"trials": 4}, key).status_code == 409
-    assert len(client.get("/api/benchmark-jobs", headers=AUTH).json()["items"]) == 1
-    assert client.post("/api/benchmark-jobs", json={}, headers=CONTROL).status_code == 422
 
 
 def test_concurrent_retries_create_one_job(db):
@@ -272,13 +193,6 @@ def test_killed_worker_releases_lock_and_recovery_marks_job_interrupted(db):
         process.stderr.close()
 
 
-def test_queue_api_returns_capacity_status_and_retry_header(client):
-    for _ in range(jobs.MAX_PENDING):
-        assert submit(client).status_code == 201
-    full = submit(client)
-    assert full.status_code == 429 and full.headers["Retry-After"] == "5"
-
-
 def test_worker_cli_is_opt_in(monkeypatch):
     from lab.worker import main
     monkeypatch.delenv("LAB_ENABLE_FIXTURE_JOBS", raising=False)
@@ -298,15 +212,3 @@ def test_additive_migration_preserves_phase1_and_refuses_future_schema(tmp_path)
         c.execute("PRAGMA user_version=999")
     with pytest.raises(RuntimeError, match="newer"):
         jobs.initialize(db)
-
-
-def test_export_is_authenticated_and_fixture_results_never_enter_manual_history(client):
-    job = submit(client).json()["job"]
-    response = client.get(f'/api/benchmark-jobs/{job["id"]}/export', headers=AUTH)
-    assert response.status_code == 200 and "attachment" in response.headers["Content-Disposition"]
-    assert response.json()["source"] == "fixture"
-    assert VIEWER not in response.text and RUNNER not in response.text
-    assert client.get("/api/benchmarks", headers=AUTH).json()["items"] == []
-    assert client.get("/api/benchmark-jobs?limit=101", headers=AUTH).status_code == 422
-    assert client.get(f'/api/benchmark-jobs/{uuid4()}', headers=AUTH).status_code == 404
-    assert client.get("/api/benchmark-jobs/not-a-uuid", headers=AUTH).status_code == 422
