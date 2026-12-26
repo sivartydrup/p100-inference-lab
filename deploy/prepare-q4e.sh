@@ -1,28 +1,20 @@
 #!/bin/bash
 # Run as the inference user after cloning the pinned upstream revision.
-# Prepares a separate Q4E profile; the existing Qwen4 strata-split-2 files are not modified.
+# Prepares the 768K Q4E profile using Unsloth's UD-Q4_K_XL (the upstream default).
+# The requested ISTA-DASLab GSQ-RCO IQ3_XXS file still mixes IQ1/IQ2 expert types
+# q4e does not support; UD-Q2_K_XL's IQ3_XXS gate/up experts are supported.
 set -euo pipefail
 release="$HOME/inference/scream-q4e"
 data="$HOME/inference/scream-q4e-768k"
-shared="$HOME/inference/scream-qwen4-768k/models"
 export CUDA=/usr/local/cuda-12.8
 cd "$release"
-test "$(git rev-parse HEAD)" = 64a73effbb591b9bc377aa2cecffa836487b4b7d
+test "$(git rev-parse HEAD)" = dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
 if [ ! -x engine-q4e/build/q4e ]; then
     bash engine-q4e/build.sh
 fi
 umask 077
 mkdir -p "$data/models" "$data/logs"
-q4="Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"
-if [ ! -e "$data/models/$q4" ]; then
-    ln "$shared/$q4" "$data/models/$q4"
-fi
-if [ ! -e "$data/models/mmproj-F16.gguf" ]; then
-    ln "$shared/mmproj-F16.gguf" "$data/models/mmproj-F16.gguf"
-fi
-# UD-Q3_K_XL: the upstream-supported 16 GB / long-context recipe. The requested
-# ISTA-DASLab GSQ-RCO IQ3_XXS file uses expert types q4e has no kernels for.
-bash setup.sh "$data" --model qwen4_35b --engine q4e --quant q3_k_xl --gpu 0,1
+bash setup.sh "$data" --model qwen4_35b --engine q4e --quant q4_k_xl --gpu 0,1
 key="$data/inference-key"
 if [ ! -f "$key" ]; then
     python3 -c 'import secrets; print(secrets.token_urlsafe(48))' > "$key"

@@ -13,7 +13,7 @@ Environment=MG_TOK=/home/trav/inference/scream-mg/engine-mg/serve/m5n_tok
 Environment=MG_READ_POWER=0
 Environment=LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:/home/trav/inference/scream-mg/llama.cpp/build-cpu/bin
 ExecStartPre=/bin/sh %h/.config/p100-gateway/gpu-engine-idle.sh %n
-ExecStart=/bin/bash %h/inference/scream-mg/engine-mg/serve/run_server.sh --model %h/inference/scream-mg-1m/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --alias scream-mg-muse-glimmer-1.5-30b-1m --host 127.0.0.1 --port 8094 -c 1048576
+ExecStart=/bin/bash %h/inference/scream-mg/engine-mg/serve/run_server.sh --model %h/inference/scream-mg-1m/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf --alias scream-mg-muse-glimmer-1.5-30b-1m --host 127.0.0.1 --port 8094 -c 1048576 --mmproj %h/inference/scream-mg-1m/models/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf
 MemoryMax=64G
 MemorySwapMax=0
 TimeoutStopSec=45

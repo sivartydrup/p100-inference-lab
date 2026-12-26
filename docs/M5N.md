@@ -10,16 +10,17 @@ The profile uses Unsloth's `UD-Q8_K_XL` GGUF of
 `NemoChonk-Nano-95B-A7B-Preview` and Unsloth's `mmproj-F16.gguf` projector.
 Despite the name, the shards contain MXFP4 routed experts and BF16 dense
 matrices with F32 small tensors; that is the layout `engine-m5n` loads. The
-main file has no MTP block, so the engine runs with MTP off; the 262,144-token
-context doubles the upstream-tested 128K recipe while keeping a useful expert
-cache (see [Context limit](#context-limit-and-memory-tradeoff)). Images are
-encoded on the CPU by `m5n_vis`.
+main file has no MTP block, so the engine runs with MTP off. The host profile
+keeps a 262,144-token context; upstream main supports up to 1,048,576 tokens
+(see [Context limit](#context-limit-and-memory-tradeoff)). On upstream main
+the cards encode pictures by default; `--vis-on cpu` keeps the CPU `m5n_vis`
+path.
 
 ## Host layout
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-m5n` at `db6cbea6a3170e1ffe17f9571a7781ed0fc19594` |
+| Pinned upstream checkout | `~/inference/scream-m5n` at `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d` |
 | Engine binary | `~/inference/scream-m5n/engine-m5n/m5n` |
 | Tokenizer and picture encoder | `~/inference/scream-m5n/engine-m5n/serve/m5n_tok`, `m5n_vis` |
 | llama.cpp helper build | `~/inference/scream-m5n/llama.cpp` at `b8cf501a3b19f7c474770e1af8dc87d58af4f9de` |
@@ -28,15 +29,16 @@ encoded on the CPU by `m5n_vis`.
 | Private key and profile | `~/inference/scream-m5n-256k/inference-key`, `profile.json` |
 | Unit | `~/.config/systemd/user/p100-lab-scream-m5n.service` |
 
-`deploy/scream-m5n-unsloth.patch` changes the loader to treat a missing
-`nemochonk.nextn_predict_layers` metadata key as zero (the unsloth file has no
-MTP block) and makes `/v1/models` report `unloaded` until the engine is ready.
+`deploy/scream-m5n-unsloth.patch` makes `/v1/models` report `unloaded` until
+the engine is ready. Upstream main already treats a missing
+`nemochonk.nextn_predict_layers` metadata key as zero, so the patch no longer
+changes the loader.
 
 ## Prepare and deploy
 
 ```bash
 git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-m5n
-git -C ~/inference/scream-m5n checkout --detach db6cbea6a3170e1ffe17f9571a7781ed0fc19594
+git -C ~/inference/scream-m5n checkout --detach dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
 mkdir -p ~/inference/scream-m5n-lab-install
 cp deploy/prepare-m5n.sh deploy/scream-m5n-unsloth.patch \
    deploy/p100-lab-scream-m5n.service.example \
@@ -79,33 +81,40 @@ gateway model ID above. Only one GPU engine runs at a time.
 
 ## Context limit and memory tradeoff
 
-`engine-m5n` stores FP16 K/V for eight MQA layers on each card: 10 KiB per
-token position per card. That memory comes out of the VRAM available for the
-MXFP4 expert cache, so context length directly reduces the number of expert
-slots. Measured with the same model and CLI benchmark:
+The 20 December measurements that chose the host's 256K profile were made
+before the 24 December engine update. The current engine (`M5N_KVGROW`,
+`M5N_KVRAM`) takes context memory only as the conversation grows: a short
+conversation keeps about 54 % of experts in VRAM whatever `-c` says, and past
+128K the K/V rows move to page-locked RAM (10 KiB per position on each card
+before that; 2 KiB on the cards and 8 KiB of RAM after). The host profile
+remains 262,144 tokens. Upstream measurements at 125 W with the current Q8_0
+dense-weight upload:
 
-| Context | Expert slots/card | Slots | Code write tok/s | Long-prompt write tok/s |
-|---:|---:|---:|---:|---:|
-| 131,072 (128K) | 5,329-5,853 | 37-41 % | 64.3 | 50.2 |
-| 262,144 (256K) | 4,512-5,047 | 31-35 % | 61.5 | 47.0 |
-| 524,288 (512K) | 2,880-3,435 | 20-24 % | 51.2 | 39.1 |
-| 786,432 (768K) | 1,246-1,822 | 9-13 % | 39.3 | 30.0 |
-| 1,048,576 (1M) | 0-210 | 0-1.5 % | 18.4 | crashed with 0 slots |
+| Conversation length | Experts in VRAM | Upstream measured |
+|---:|---:|---:|
+| up to 4K | 53 % | ~104 tok/s code; 105 tok/s over 14 short tasks |
+| 33K | 52 % | 33,577 tokens read at 1,540 tok/s, then 77 tok/s writing |
+| 224K | 50 % | 223,936 tokens read at 1,365 tok/s, then 91 tok/s writing |
+| 466K | 48 % | 465,811 tokens read at 1,145 tok/s, then 85 tok/s writing |
+| 734K | 46 % | 733,780 tokens read at 1,007 tok/s, then 79 tok/s writing |
+| 1M | 43 % | 1,037,421 tokens read at 883 tok/s, then 75 tok/s |
 
-**256K is the practical sweet spot:** it doubles the context while losing
-about 4-6 % of writing speed and keeping ~31-35 % of experts cached. 512K
-costs about 20-22 % of writing speed; 768K costs ~40 %. 1M leaves essentially
-no expert cache and crashed on the 4,198-token prompt run with zero slots, so
-the full 1M model context is not usable on two 16 GB P100s with this engine.
+`-c` accepts 8,192 to 1,048,576 positions. The RAM for the rows is set aside
+at load when `-c` is above 128K: 2.1 GB at 256K, 4.3 at 512K, 6.4 at 768K and
+8.6 at 1M. `M5N_KVRAM=0` keeps the K/V rows on the cards; `M5N_KVGROW=0` sets
+the whole context aside at load, as before 23 December. `M5N_PARK_MIB`
+(default 8 GB) lets other conversations wait in RAM and resume where they
+stopped.
 
 ## Measured on the current lab server
 
 Measured 20 December 2026 on `p100-inference-server` (2 x Tesla P100 16 GB,
 200 W power limit, host governor `schedutil`, `min_perf_pct` 34, MTP off,
-`M5N_READ_POWER=0`). The upstream numbers are from the engine README at 125 W
-with the host CPU at full clock. The upstream-method CLI numbers below were
-measured on the earlier 128K profile; the 256K profile measurements are in the
-context table above. The 256K profile was then verified end-to-end again:
+`M5N_READ_POWER=0`) on the pre-update build. The upstream numbers are from the
+engine README at 125 W with the host CPU at full clock. The upstream-method CLI
+numbers below were measured on the earlier 128K profile; the 256K profile
+measurements below are pre-update. The 256K profile was then verified
+end-to-end again:
 direct and gateway checks passed, with 3,914-token prompt recall at 679.6 /
 709.6 tok/s and writing after it at 50.4 / 51.5 tok/s (direct / gateway).
 A 142,742-token prompt read at 528.2 tok/s and wrote at 36.4 tok/s after it;

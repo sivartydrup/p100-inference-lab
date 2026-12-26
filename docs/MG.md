@@ -9,10 +9,14 @@ loopback port 8094, and its gateway model ID is
 The profile uses Meta's `Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` (15,686,273,440
 bytes, SHA-256
 `ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91`), a dense
-30B model whose INT4 weights are stored losslessly as Q4_K. The configured
-context is the full **1,048,576 tokens**; clients may request up to 32,768
-output tokens. Reasoning and tool calls are supported. Pictures are not yet
-wired to `engine-mg`, so the profile declares text-only input.
+30B model whose INT4 weights are stored losslessly as Q4_K, together with the
+Glimmer picture projector `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf`
+(1,664,293,760 bytes, SHA-256
+`7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827`). The
+configured context is the full **1,048,576 tokens**; clients may request up to
+32,768 output tokens. Reasoning, tool calls and pictures are supported; the
+installed unit passes `--mmproj`, the host-agent serving profile declares
+`vision: true`, and the gateway route advertises text and image input.
 
 The engine is upstream's own CUDA implementation, not a Strata fork. It keeps
 the model in VRAM, uses a K/V ring on the sliding-window layers, and runs its
@@ -24,12 +28,14 @@ publish and control the fixed profile.
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-mg` at `10648bce17d1555195077e0368591fe91b2ec7cc` |
+| Pinned upstream checkout | `~/inference/scream-mg` at `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d` |
 | Engine binary | `~/inference/scream-mg/engine-mg/mg` |
 | Tokenizer helper | `~/inference/scream-mg/engine-mg/serve/m5n_tok` |
-| llama.cpp CPU build | `~/inference/scream-mg/llama.cpp` at `b8cf501a3b19f7c474770e1af8dc87d58af4f9de` |
+| Picture helper | `~/inference/scream-mg/engine-mg/serve/mg_vis` (CPU; no `mg_vis-gpu` without a third CUDA device) |
+| llama.cpp CPU build | `~/inference/scream-mg/llama.cpp` at `7e99755453eb8bde3054c969bc737ae8c5433268` (built in `build-cpu`, symlinked as `build`) |
 | Profile directory | `~/inference/scream-mg-1m` |
 | Model | `~/inference/scream-mg-1m/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` |
+| Picture projector | `~/inference/scream-mg-1m/models/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` |
 | Private key and profile | `~/inference/scream-mg-1m/inference-key`, `profile.json` |
 | Unit | `~/.config/systemd/user/p100-lab-scream-mg.service` |
 
@@ -40,13 +46,14 @@ the model as available while the engine is still loading.
 ## Prepare and deploy
 
 Preparation needs Linux, two PCIe Tesla P100 16 GB cards with 16 GiB BAR1
-each, CUDA 12.8, g++-13, CMake and about 16 GB of free disk for the model.
+each, CUDA 12.8, g++-13, CMake and about 18 GB of free disk for the model and
+projector.
 The upstream build refuses to run with less than 30 GiB free RAM and stops
 nvcc below 20 GiB.
 
 ```bash
 git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-mg
-git -C ~/inference/scream-mg checkout --detach 10648bce17d1555195077e0368591fe91b2ec7cc
+git -C ~/inference/scream-mg checkout --detach dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
 mkdir -p ~/inference/scream-mg-lab-install
 cp deploy/prepare-mg.sh deploy/scream-mg-ready.patch \
    deploy/p100-lab-scream-mg.service.example \
@@ -57,10 +64,13 @@ install -m 644 ~/inference/scream-mg-lab-install/p100-lab-scream-mg.service.exam
    ~/.config/systemd/user/p100-lab-scream-mg.service
 ```
 
-Preparation applies the readiness patch, builds `engine-mg/mg`, builds the
-pinned llama.cpp CPU tokenizer and `m5n_tok`, downloads and verifies the
-Muse Glimmer GGUF, creates a private API key and writes `profile.json`. It
-does not start the engine or change the cards' power limits.
+Preparation applies the readiness patch, builds `engine-mg/mg`, builds
+llama.cpp `7e9975545` with `mtmd` as shared CPU libraries, builds the tokenizer
+`m5n_tok` and the CPU picture helper `mg_vis`, downloads and verifies the Muse
+Glimmer GGUF and projector, creates a private API key and writes `profile.json`
+with `--mmproj`. It does not start the engine or change the cards' power
+limits. `mg_vis-gpu` is built only when a separate `llama-cuda60` build exists;
+this host has no third GPU for it, so pictures use the CPU `mg_vis` path.
 
 Stage the administrator installer after preparation, then run it as root:
 
@@ -75,15 +85,15 @@ sudo python3 /home/trav/inference/scream-mg-lab-install/install-mg-host.py
 The stage contains `install-mg-host.py`, `p100-lab-scream-mg.service`, and
 `mg-1m.profile.json`.
 
-It validates the binaries, model file, profile, key, port and unit; builds a
-child dashboard image containing `scream-mg` and the frontend label; adds the
-entry to the sealed host agent, the shared GPU idle guard and the inference
-gateway; waits for the gateway to be idle before restarting it; and leaves
-existing engines and their state untouched. It also raises the host agent and
-gateway fixed-profile context ceiling from 1,000,000 to 1,048,576 tokens so
-the full Muse Glimmer context validates. It is safe to run while another
-engine is active and rolls back the configuration if deployment fails. It
-does not start or stop the engine.
+It validates the binaries, model and projector files, profile, key, port and
+unit; builds a child dashboard image containing `scream-mg` and the frontend
+label; adds the entry to the sealed host agent, the shared GPU idle guard and
+the inference gateway; waits for the gateway to be idle before restarting it;
+and leaves existing engines and their state untouched. It also raises the host
+agent and gateway fixed-profile context ceiling from 1,000,000 to 1,048,576
+tokens so the full Muse Glimmer context validates. It is safe to run while
+another engine is active and rolls back the configuration if deployment fails.
+It does not start or stop the engine.
 
 Use **Engine services** to start the engine and wait for **Ready**, then
 select **Muse Glimmer 1.5 30B 1M (Scream MG)** in **Model library** to see the
@@ -94,6 +104,13 @@ engine runs at a time.
 
 The profile uses the full 1,048,576-token context. The server reserves the
 engine's spare positions and bounds each answer to the remaining context.
+Upstream main also serves a `/` and `/monitor` page once per second with model
+state, speeds, context fill and disk reads; `--no-webui` turns it off. Pictures
+are accepted as data URLs and CPU-encoded by `mg_vis`; `--vis-gpu` needs a
+separate CUDA sm_60 llama.cpp build with `GGML_CUDA_FORCE_CUBLAS=ON` and a
+spare card. Upstream measured about 37 s for a 672×448 picture and 99 s for
+1600×900 on 14 CPU threads; those are upstream measurements, not host
+acceptance results.
 `MG_READ_POWER` is disabled in the unit (`MG_READ_POWER=0`); the upstream
 opt-in `MG_READ_POWER=185:1024` raises the cards' limits only while reading a
 long prompt and needs password-less `nvidia-smi -pl`.
@@ -111,4 +128,7 @@ profile and verifying authenticated discovery, streaming, reasoning, tool
 calls and long-prompt recall through the dashboard and gateway.
 
 The model weights and upstream engine retain their own licenses and are not
-bundled in this repository.
+bundled in this repository. `llama.cpp` and `mtmd` are needed for pictures and
+the tokenizer; Pillow is optional and only affects progressive-JPEG
+re-encoding. The host acceptance check still needs an authenticated image
+request through the gateway and dashboard after starting the profile.

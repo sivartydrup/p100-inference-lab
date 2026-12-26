@@ -1,5 +1,5 @@
 [Unit]
-Description=Scream P100 Qwen4 35B A3B q4e UD-Q3_K_XL 768K inference
+Description=Scream P100 Qwen4 35B A3B q4e UD-Q4_K_XL 768K inference
 ConditionPathExists=%h/inference/scream-q4e-768k/profile.json
 
 [Service]

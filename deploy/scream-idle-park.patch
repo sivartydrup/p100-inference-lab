@@ -1,15 +1,16 @@
 diff --git a/engine/tools/sfnx.cpp b/engine/tools/sfnx.cpp
+index ba57532..fd3f614 100644
 --- a/engine/tools/sfnx.cpp
 +++ b/engine/tools/sfnx.cpp
-@@ -69,6 +69,7 @@
+@@ -71,6 +71,7 @@ struct Args {
      std::string gguf, mtp_dir, draft_vocab;
      int max_ctx = 262144, K = 6, lookup = 15, batch = 1;
      long cache_mib = 0;   // checkpoints and parked conversations in host memory (0: none)
 +    std::chrono::seconds idle_park{120};
      bool vision = false;  // GENI / BGENI: prompts with images (embeddings from sfnx-vision)
+     bool rope_none = false;  // explicitly keep the model's native RoPE, even beyond its trained context
  };
- 
-@@ -89,6 +90,13 @@
+@@ -92,6 +93,13 @@ Args parse_args(int argc, char** argv) {
          else if (k == "--spec") a.K = std::stoi(val());
          else if (k == "--lookup") a.lookup = std::stoi(val());
          else if (k == "--conversation-cache-mib") a.cache_mib = std::stol(val());
@@ -22,8 +23,8 @@ diff --git a/engine/tools/sfnx.cpp b/engine/tools/sfnx.cpp
 +        }
          else if (k == "--batch") a.batch = std::stoi(val());
          else if (k == "--layer-split") val();   // Strata's layer split; sFNX splits every layer across the cards
-         else if (k == "--rope-scale") {   // YaRN for a longer context: the engine reads it as FNX_ROPE_SCALE
-@@ -401,6 +409,6 @@
+         else if (k == "--rope-scaling") {
+@@ -426,7 +434,7 @@ constexpr int ADMIT_REPLY = 2048;
  // FNX_ARENA: while experts are lent to the K/V pool, a lane idle this long has its conversation parked to host memory
  // (an agent between tool calls comes back within seconds; an ended conversation never does), so the pages free and
  // the slots go back to the experts; the upkeep runs at most this often
@@ -31,7 +32,8 @@ diff --git a/engine/tools/sfnx.cpp b/engine/tools/sfnx.cpp
 +constexpr std::chrono::seconds UPKEEP{5};
  
  struct Server {
-@@ -453,6 +461,6 @@
+     Args a;
+@@ -478,7 +486,7 @@ struct Server {
          const int was = e.lane();
          for (int i = 0; i < (int) slots.size(); ++i) {
              Slot& s = slots[(size_t) i];
@@ -39,3 +41,4 @@ diff --git a/engine/tools/sfnx.cpp b/engine/tools/sfnx.cpp
 +            if (!s.free() || i == reading || s.lane < 0 || e.lane_pages(s.lane) == 0 || now - s.idle_since < a.idle_park) continue;
              std::fprintf(stderr, "sfnx: slot %d idle %.0f s while experts are lent: its conversation parked\n", i,
                           std::chrono::duration<double>(now - s.idle_since).count());
+             s.sess->park();

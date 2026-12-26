@@ -24,7 +24,7 @@ window for generated tokens.
 
 The profile needs Linux, two PCIe Tesla P100s with 16 GiB VRAM and 16 GiB
 BAR1 each, CUDA 12, a compatible G++ and NVMe storage. The engine revision
-is `d30304071205c5b85a5810c01e48a49e53f3f29b`. Its setup script pins the
+is `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d`. Its setup script pins the
 Strata API server at v0.2.9 and checks the ISTA-DASLab shards and vision
 projector with SHA-256.
 
@@ -32,7 +32,7 @@ projector with SHA-256.
 cd ~/inference
 git clone https://github.com/Megla123/Scream-P100.git scream-p100
 cd scream-p100
-git checkout --detach d30304071205c5b85a5810c01e48a49e53f3f29b
+git checkout --detach dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
 CUDA=/usr/local/cuda-12.8 bash build.sh
 umask 077
 CUDA=/usr/local/cuda-12.8 bash setup.sh "$HOME/inference/scream-flash-next" \
@@ -44,7 +44,7 @@ In the generated private `profile.json`, set `model_name` to
 random key. Store the same key in a private `inference-key` file next to
 the profile for the gateway and agent. Install the [user unit](../deploy/p100-lab-scream.service.example)
 and [shared GPU guard](../deploy/gpu-engine-idle.sh), then reload the user
-manager. Review the [upstream guide](https://github.com/Megla123/Scream-P100/blob/d30304071205c5b85a5810c01e48a49e53f3f29b/docs/GUIDE.md#64-gb-of-ram)
+manager. Review the [upstream guide](https://github.com/Megla123/Scream-P100/blob/dcf333f43ab7d66db6cfccdbd7c0276b69771a1d/docs/GUIDE.md#64-gb-of-ram)
 for the settings and expected startup memory.
 
 Add a `scream` engine to the sealed [host agent](ENGINE_AGENT.md)
@@ -108,7 +108,7 @@ describes the KV cache and RAM requirements.
 
 ## Inkling 2 Mini
 
-The Scream repository's [Inkling runner](https://github.com/Megla123/Scream-P100/blob/ad61bf6ba6e6ff07696f3f62a99903a9e59a3769/docs/INKLING2.md)
+The Scream repository's [Inkling runner](https://github.com/Megla123/Scream-P100/blob/dcf333f43ab7d66db6cfccdbd7c0276b69771a1d/docs/INKLING2.md)
 uses its own engine. The lab tested the pinned build at 262,144 tokens
 with FP16 KV, DSpark and the CPU vision projector. Select **Inkling 2 Mini**
 in Engine services to load it, then use `p100/inkling2-mini` in Oh My Pi.
@@ -127,22 +127,39 @@ The separate [Qwen4 35B A3B 768K on Scream Q4E](QWEN4_Q4E.md) profile uses the
 upstream `q4e` engine on its own checkout and service unit. Its engine ID is
 `scream-q4e`, its gateway model ID is `scream-q4e-qwen4-35b-a3b-768k`, and it
 serves UD-Q4_K_XL at 786,432 tokens with embedded MTP and CPU image input.
+Upstream main adds the `k_gemm3` faster read path (enabled by default) and
+IQ3_XXS gate/up expert support for UD-Q2_K_XL.
+
+## DeepSeek V4.1 Flash on Scream DS4.1
+
+The separate [DeepSeek V4.1 Flash 1214 512K on Scream DS4.1](DS4.md) profile
+uses the upstream `engine-ds4` on its own checkout and service unit. Its engine
+ID is `scream-ds41`, its gateway model ID is
+`scream-ds41-deepseek-v4.1-flash-512k`, and it serves the ISTA-DASLab GSQ-RCO
+IQ1_M shards plus the Engram table at 524,288 tokens with reasoning and text
+only. The upstream engine is a test build; see [DS4.md](DS4.md) for the
+host layout, limits and the AVX-512 VNNI build behavior.
 
 ## Muse Glimmer 1.5 on Scream MG
 
 The separate [Muse Glimmer 1.5 on Scream MG](MG.md) profile uses the upstream
 `engine-mg` on its own checkout and service unit. Its engine ID is `scream-mg`,
 its gateway model ID is `scream-mg-muse-glimmer-1.5-30b-1m`, and it keeps the
-full 1,048,576-token context on the cards. Pictures are not supported by the
-upstream engine yet.
+full 1,048,576-token context on the cards. Upstream main adds `--mmproj`
+pictures (CPU or a third CUDA device) and a `/monitor` page. The installed
+host profile passes the Glimmer projector
+`mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` and declares `vision: true`; pictures
+are encoded on the CPU because the host has no third GPU.
 
 ## Mistral 5 Nano on Scream M5N
 
 The separate [Mistral 5 Nano on Scream M5N](M5N.md) profile uses the upstream
 `engine-m5n` on its own checkout and service unit. Its engine ID is
 `scream-m5n`, its gateway model ID is `scream-m5n-nemochonk-nano-95b-a7b-256k`,
-and it serves the Unsloth UD-Q8_K_XL build at 262,144 tokens with CPU image
-encoding.
+and it serves the Unsloth UD-Q8_K_XL build at 262,144 tokens. On upstream main
+the cards encode pictures by default (`--vis-on cpu` keeps the CPU path),
+conversations can park in RAM, and `-c` accepts up to 1,048,576 positions; the
+installed host profile remains 256K.
 
 Host acceptance reports are private operator artifacts, excluded from this repository.
 The historical checks exercised streaming, tool calls and image input at 150 W per card.

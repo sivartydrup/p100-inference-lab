@@ -1,0 +1,22 @@
+[Unit]
+Description=Scream P100 DeepSeek V4.1 Flash 1214 512K inference
+ConditionPathExists=%h/inference/scream-ds41-64k/profile.json
+
+[Service]
+Type=exec
+UMask=0077
+NoNewPrivileges=yes
+WorkingDirectory=%h/inference/scream-ds4/engine-ds4
+LimitMEMLOCK=infinity
+Environment=PY=/home/trav/inference/scream-ds41-64k/venv/bin/python
+Environment=DS4_BIN=/home/trav/inference/scream-ds4/engine-ds4/ds41
+Environment=DS4_TOK=/home/trav/inference/scream-ds4/engine-ds4/serve/ds4_tok
+Environment=DS4_ENGRAM=%h/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf
+Environment=DS4_MTP=%h/inference/scream-ds41-64k/models/dspark.gguf
+Environment=DS4_CPU_THREADS=0
+Environment=DS4_PF_SHARE=0
+Environment=LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:/home/trav/inference/llama-ds41/build/bin
+ExecStartPre=/bin/sh %h/.config/p100-gateway/gpu-engine-idle.sh %n
+ExecStart=/bin/bash %h/inference/scream-ds4/engine-ds4/serve/run_server.sh --model %h/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005.gguf --alias scream-ds41-deepseek-v4.1-flash-512k --host 127.0.0.1 --port 8095 -c 524288
+MemorySwapMax=0
+TimeoutStopSec=120

@@ -1,8 +1,8 @@
 diff --git a/engine-m5n/serve/m5n_server.py b/engine-m5n/serve/m5n_server.py
-index 1c7fc21..52f830e 100644
+index 7c1c4e5..9dfe778 100644
 --- a/engine-m5n/serve/m5n_server.py
 +++ b/engine-m5n/serve/m5n_server.py
-@@ -581,7 +581,9 @@ class H(BaseHTTPRequestHandler):
+@@ -675,6 +675,8 @@ class H(BaseHTTPRequestHandler):
                   ("tokens_predicted_seconds_total", "counter", round(TOTALS["predicted_seconds"], 6))]
              return self._send(200, "".join(f"# TYPE llamacpp:{k} {t}\nllamacpp:{k} {v}\n" for k, t, v in m), "text/plain; version=0.0.4")
          if path in ("/v1/models", "/models"):
@@ -11,20 +11,3 @@ index 1c7fc21..52f830e 100644
 +                                                                "status": status,
                                                                  "meta": {"n_ctx_train": 1048576, "n_ctx": A.ctx}}]})
          return self._send(404, {"error": "not found"})
- 
-diff --git a/engine-m5n/src/m5n.cu b/engine-m5n/src/m5n.cu
-index c2a1ffe..2a40689 100644
---- a/engine-m5n/src/m5n.cu
-+++ b/engine-m5n/src/m5n.cu
-@@ -1935,8 +1935,9 @@ static void alloc_pf(Model& M, int c, int TC) {
- static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, bool win = false) {
-     const double t0 = now_s();
-     M.ctx = ctx;
--    M.nb = (int) M.g.i("nemochonk.block_count") - (int) M.g.i("nemochonk.nextn_predict_layers");
--    if (M.g.i("nemochonk.nextn_predict_layers") >= 1 && !(env("M5N_MTP") && std::string(env("M5N_MTP")) == "0")) M.mtp_il = M.nb;
-+    const int nextn = M.g.has("nemochonk.nextn_predict_layers") ? (int) M.g.i("nemochonk.nextn_predict_layers") : 0;
-+    M.nb = (int) M.g.i("nemochonk.block_count") - nextn;
-+    if (nextn >= 1 && !(env("M5N_MTP") && std::string(env("M5N_MTP")) == "0")) M.mtp_il = M.nb;
-     M.eps_rms = (float) M.g.f("nemochonk.attention.layer_norm_rms_epsilon");
-     M.eps_ln = (float) M.g.f("nemochonk.attention.layer_norm_epsilon");
-     M.wscale = (float) M.g.f("nemochonk.expert_weights_scale");

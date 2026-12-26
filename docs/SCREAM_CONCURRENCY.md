@@ -219,6 +219,6 @@ this runner is not a replacement for artifact admission checks.
 The preparation tests use synthetic HTTP/telemetry fixtures only. They do not
 constitute hardware acceptance of any slot/context combination.
 
-References: [pinned Scream guide](https://github.com/Megla123/Scream-P100/blob/d30304071205c5b85a5810c01e48a49e53f3f29b/docs/GUIDE.md),
+References: [pinned Scream guide](https://github.com/Megla123/Scream-P100/blob/dcf333f43ab7d66db6cfccdbd7c0276b69771a1d/docs/GUIDE.md),
 installed Strata v0.2.9 `serve/server.py` (`/props`, count-only endpoint and stream
 usage), and [current host profiles](SCREAM_P100.md).

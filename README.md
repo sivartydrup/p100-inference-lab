@@ -7,7 +7,7 @@ An Ubuntu-first, open-source observation and benchmarking foundation for native 
 - Authenticated CPU/RAM, database-disk and NVIDIA GPU telemetry; graceful operation without GPUs.
 - Shared, approximately once-per-second authenticated telemetry stream with polling fallback; see [live telemetry](docs/LIVE_TELEMETRY.md).
 - Read-only motherboard fan RPM panel, with mock, unavailable and stale states; see [fan monitoring](docs/FAN_MONITORING.md). No fan controls or automatic driver loading.
-- Optional [host engine agent](docs/ENGINE_AGENT.md) for Kmic, Kmic MoE, Strata, [Scream P100 and Inkling 2 Mini](docs/SCREAM_P100.md), [Qwen4 35B A3B on Scream Q4E](docs/QWEN4_Q4E.md), [Mistral 5 Nano on Scream M5N](docs/M5N.md), [Muse Glimmer 1.5 on Scream MG](docs/MG.md), PXA and qr0n status and start/stop controls.
+- Optional [host engine agent](docs/ENGINE_AGENT.md) for Kmic, Kmic MoE, Strata, [Scream P100 and Inkling 2 Mini](docs/SCREAM_P100.md), [DeepSeek V4.1 Flash on Scream DS4.1](docs/DS4.md), [Qwen4 35B A3B on Scream Q4E](docs/QWEN4_Q4E.md), [Mistral 5 Nano on Scream M5N](docs/M5N.md), [Muse Glimmer 1.5 on Scream MG](docs/MG.md), PXA and qr0n status and start/stop controls.
 - Optional [OpenAI-compatible inference gateway](docs/INFERENCE_GATEWAY.md) for one client configuration across the engines.
 - Clearly labelled simulated telemetry for Windows development (`LAB_TELEMETRY=mock`). Mock values are never benchmark results.
 - Model library with Kmic next-start selections, fixed service profiles and bounded GGUF/safetensors inventory.
@@ -80,7 +80,7 @@ backend\.venv\Scripts\python.exe tests/container_smoke.py
 
 CI runs backend tests, browser tests, frontend build/audit and the Linux container smoke test. Real server/GPU acceptance is manual and separate from mock tests.
 
-Read [architecture](docs/ARCHITECTURE.md), [security/control design](SECURITY.md), [roadmap](docs/ROADMAP.md), [dependency licenses](docs/LICENSES.md), [Flash Next Fast/Reasoning profiles](docs/FLASH_NEXT_PROFILES.md) and [contributing](CONTRIBUTING.md).
+Read [architecture](docs/ARCHITECTURE.md), [security/control design](SECURITY.md), [roadmap](docs/ROADMAP.md), [dependency licenses](docs/LICENSES.md), [Flash Next Fast/Reasoning profiles](docs/FLASH_NEXT_PROFILES.md), [Scream DS4.1](docs/DS4.md) and [contributing](CONTRIBUTING.md).
 
 ## License
 

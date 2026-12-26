@@ -1,0 +1,8 @@
+{
+  "alias": "scream-ds41-deepseek-v4.1-flash-512k",
+  "quantization": "IQ1_M",
+  "context": 524288,
+  "max_output": 65536,
+  "reasoning": true,
+  "vision": false
+}

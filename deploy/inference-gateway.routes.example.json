@@ -1,113 +1,37 @@
 {
   "key_file": "/home/YOUR_USER/.config/p100-gateway/gateway-key",
   "upstreams": {
-    "kmic": {
-      "url": "http://192.168.0.188:8080",
-      "key_file": "/home/YOUR_USER/.config/kmic-qwen27b/api-key"
-    },
-    "strata": {
-      "url": "http://127.0.0.1:8081",
-      "key_file": "/home/YOUR_USER/inference/strata-0.2.18/inference-key"
-    },
-    "pxa": {
-      "url": "http://127.0.0.1:8082",
-      "key_file": "/home/YOUR_USER/.config/p100-gateway/pxa-key"
-    },
-    "qr0n": {
-      "url": "http://127.0.0.1:8083",
-      "key_file": "/home/YOUR_USER/.config/p100-gateway/qr0n-key"
-    },
-    "kmic-moe": {
-      "url": "http://127.0.0.1:8084",
-      "key_file": "/home/YOUR_USER/inference/kmic-moe-p100/inference-key"
-    },
     "scream": {
       "url": "http://127.0.0.1:8085",
       "key_file": "/home/YOUR_USER/inference/scream-flash-next/inference-key"
-    },
-    "inkling": {
-      "url": "http://127.0.0.1:8086",
-      "key_file": "/home/YOUR_USER/.config/p100-gateway/inkling-key"
     },
     "scream-512k": {
       "url": "http://127.0.0.1:8087",
       "key_file": "/home/YOUR_USER/inference/scream-flash-next-512k/inference-key"
     },
-    "scream-two-agent": {
-      "url": "http://127.0.0.1:8088",
-      "key_file": "/home/YOUR_USER/inference/scream-flash-next-two-agent/inference-key"
+    "scream-q4e": {
+      "url": "http://127.0.0.1:8092",
+      "key_file": "/home/YOUR_USER/inference/scream-q4e-768k/inference-key"
+    },
+    "scream-m5n": {
+      "url": "http://127.0.0.1:8093",
+      "key_file": "/home/YOUR_USER/inference/scream-m5n-256k/inference-key"
+    },
+    "scream-mg": {
+      "url": "http://127.0.0.1:8094",
+      "key_file": "/home/YOUR_USER/inference/scream-mg-1m/inference-key"
+    },
+    "scream-ds41": {
+      "url": "http://127.0.0.1:8095",
+      "key_file": "/home/YOUR_USER/inference/scream-ds41-64k/inference-key"
     }
   },
   "models": {
-    "qwen3.8-flash-next-unsloth-ud-iq3_xxs": {
-      "engine": "strata",
-      "name": "Flash Next 256K (Strata)",
-      "context": 262144,
-      "max_output": 4096,
-      "reasoning": true
-    },
-    "qwen3.8-27b-p100": {
-      "engine": "kmic",
-      "name": "Qwen3.8 27B (Kmic)",
-      "context": 262144,
-      "max_output": 4096,
-      "reasoning": true
-    },
-    "flash-next-fast": {
-      "engine": "kmic",
-      "name": "Flash Next Fast (Kmic)",
-      "context": 32768,
-      "max_output": 2048,
-      "reasoning": false
-    },
-    "flash-next-reasoning": {
-      "engine": "kmic",
-      "name": "Flash Next Reasoning (Kmic)",
-      "context": 32768,
-      "max_output": 4096,
-      "reasoning": true
-    },
-    "flash-next-full-context": {
-      "engine": "kmic",
-      "name": "Flash Next 256K (Kmic)",
-      "context": 262144,
-      "max_output": 4096,
-      "reasoning": true
-    },
-    "pxa-qwen3.8-27b": {
-      "engine": "pxa",
-      "name": "Qwen3.8 27B (PXA)",
-      "context": 32768,
-      "max_output": 4096,
-      "reasoning": true
-    },
-    "qr0n-qwen3.8-27b": {
-      "engine": "qr0n",
-      "name": "Qwen3.8 27B (qr0n)",
-      "context": 32768,
-      "max_output": 4096,
-      "reasoning": true
-    },
-    "flash-next-moe": {
-      "engine": "kmic-moe",
-      "name": "Flash Next 256K (Kmic MoE)",
-      "context": 262144,
-      "max_output": 4096,
-      "reasoning": true
-    },
     "scream-flash-next-iq3-s": {
       "engine": "scream",
       "name": "Flash Next IQ3_S 256K (Scream P100)",
       "context": 262144,
-      "max_output": 4096,
-      "reasoning": true,
-      "vision": true
-    },
-    "inkling2-mini": {
-      "engine": "inkling",
-      "name": "Inkling 2 Mini",
-      "context": 262144,
-      "max_output": 4096,
+      "max_output": 32768,
       "reasoning": true,
       "vision": true
     },
@@ -115,17 +39,119 @@
       "engine": "scream-512k",
       "name": "Flash-Next IQ3_S 512K (Scream P100)",
       "context": 524288,
-      "max_output": 8192,
+      "max_output": 32768,
       "reasoning": true,
       "vision": true
     },
-    "scream-flash-next-iq3-s-two-agent": {
-      "engine": "scream-two-agent",
-      "name": "Flash Next Two Agents (Queued 256K)",
-      "context": 262144,
-      "max_output": 8192,
+    "scream-q4e-qwen4-35b-a3b-768k": {
+      "engine": "scream-q4e",
+      "name": "Qwen4 35B A3B 768K (Scream Q4E)",
+      "context": 786432,
+      "max_output": 32768,
       "reasoning": true,
       "vision": true
+    },
+    "scream-m5n-nemochonk-nano-95b-a7b-256k": {
+      "engine": "scream-m5n",
+      "name": "Mistral 5 Nano 95B A7B 256K (Scream M5N)",
+      "context": 262144,
+      "max_output": 32768,
+      "reasoning": true,
+      "vision": true
+    },
+    "scream-mg-muse-glimmer-1.5-30b-1m": {
+      "engine": "scream-mg",
+      "name": "Muse Glimmer 1.5 30B 1M (Scream MG)",
+      "context": 1048576,
+      "max_output": 32768,
+      "reasoning": true,
+      "vision": true
+    },
+    "scream-ds41-deepseek-v4.1-flash-512k": {
+      "engine": "scream-ds41",
+      "name": "DeepSeek V4.1 Flash 512K (Scream DS4)",
+      "context": 524288,
+      "max_output": 65536,
+      "reasoning": true,
+      "vision": false
+    }
+  },
+  "lifecycle": {
+    "enabled": true,
+    "controller": "systemd_user",
+    "status_file": "/var/lib/p100-inference-telemetry/model-lifecycle.json",
+    "wait_timeout_seconds": 900,
+    "load_timeout_seconds": 900,
+    "stop_timeout_seconds": 60,
+    "idle_grace_seconds": 3,
+    "switch_cooldown_seconds": 30,
+    "failure_cooldown_seconds": 60,
+    "max_waiters": 4,
+    "meminfo_path": "/proc/meminfo",
+    "disk_path": "/",
+    "models": {
+      "scream-flash-next-iq3-s": {
+        "min_free_ram_gb": 96,
+        "min_free_disk_gb": 5,
+        "load_timeout_seconds": 600,
+        "required_paths": [
+          "/home/YOUR_USER/inference/models/scream-flash-next-iq3_s/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+          "/home/YOUR_USER/inference/models/scream-flash-next-iq3_s/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+          "/home/YOUR_USER/inference/models/scream-flash-next-iq3_s/mmproj-Qwen3.8-Flash-Next-BF16.gguf"
+        ]
+      },
+      "scream-flash-next-iq3-s-512k": {
+        "min_free_ram_gb": 96,
+        "min_free_disk_gb": 5,
+        "load_timeout_seconds": 600,
+        "required_paths": [
+          "/home/YOUR_USER/inference/models/scream-flash-next-iq3_s/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+          "/home/YOUR_USER/inference/models/scream-flash-next-iq3_s/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+          "/home/YOUR_USER/inference/models/scream-flash-next-iq3_s/mmproj-Qwen3.8-Flash-Next-BF16.gguf"
+        ]
+      },
+      "scream-q4e-qwen4-35b-a3b-768k": {
+        "min_free_ram_gb": 64,
+        "min_free_disk_gb": 40,
+        "load_timeout_seconds": 600,
+        "required_paths": [
+          "/home/YOUR_USER/inference/scream-q4e-768k/models/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "/home/YOUR_USER/inference/scream-q4e-768k/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "/home/YOUR_USER/inference/scream-q4e-768k/models/mmproj-F16.gguf"
+        ]
+      },
+      "scream-m5n-nemochonk-nano-95b-a7b-256k": {
+        "min_free_ram_gb": 56,
+        "min_free_disk_gb": 5,
+        "load_timeout_seconds": 300,
+        "required_paths": [
+          "/home/YOUR_USER/inference/scream-m5n-256k/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf",
+          "/home/YOUR_USER/inference/scream-m5n-256k/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00002-of-00002.gguf",
+          "/home/YOUR_USER/inference/scream-m5n-256k/models/mmproj-F16.gguf"
+        ]
+      },
+      "scream-mg-muse-glimmer-1.5-30b-1m": {
+        "min_free_ram_gb": 16,
+        "min_free_disk_gb": 5,
+        "load_timeout_seconds": 180,
+        "required_paths": [
+          "/home/YOUR_USER/inference/scream-mg-1m/models/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"
+        ]
+      },
+      "scream-ds41-deepseek-v4.1-flash-512k": {
+        "min_free_ram_gb": 116,
+        "min_free_disk_gb": 10,
+        "load_timeout_seconds": 900,
+        "required_paths": [
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00001-of-00005.gguf",
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00002-of-00005.gguf",
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00003-of-00005.gguf",
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00004-of-00005.gguf",
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ1_M-00005-of-00005.gguf",
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf",
+          "/home/YOUR_USER/inference/scream-ds41-64k/models/dspark.gguf"
+        ]
+      }
     }
   }
 }

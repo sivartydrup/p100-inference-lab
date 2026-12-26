@@ -36,9 +36,12 @@ PORT = 8094
 CONTEXT = 1048576
 MAX_OUTPUT = 32768
 SERVING = {'alias': ALIAS, 'quantization': QUANT, 'context': CONTEXT,
-           'max_output': MAX_OUTPUT, 'reasoning': True, 'vision': False}
+           'max_output': MAX_OUTPUT, 'reasoning': True, 'vision': True}
 MODEL = 'Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf'
 MODEL_SIZE = 15686273440
+MMPROJ = 'mmproj-Muse-Glimmer-1.5-30B-INT4.gguf'
+MMPROJ_SIZE = 1664293760
+MMPROJ_SHA256 = '7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827'
 TELEMETRY = Path('/var/lib/p100-inference-telemetry/requests.json')
 AGENT_UNIT = Path('/etc/systemd/system/p100-lab-engine-agent.service')
 GATEWAY_UNIT = HOME / '.config/systemd/user/p100-inference-gateway.service'
@@ -58,6 +61,14 @@ def user(*args, timeout=180):
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def write(path, data, uid, gid, mode):
@@ -296,15 +307,20 @@ def main():
         profile = json.loads((DATA / 'profile.json').read_text())
         key = (DATA / 'inference-key').read_text().strip()
         assert set(profile) == {'family', 'model_name', 'alias', 'port', 'api_key', 'context',
-                                'max_output', 'exe', 'tok', 'run', 'python', 'model', 'args'}
+                                'max_output', 'exe', 'tok', 'run', 'python', 'model', 'mmproj', 'args'}
         assert profile['family'] == 'mg' and profile['model_name'] == ALIAS and profile['alias'] == ALIAS
         assert profile['port'] == PORT and profile['api_key'] == key and len(key) >= 32
         assert profile['context'] == CONTEXT and profile['max_output'] == MAX_OUTPUT
         model = Path(profile['model'])
         assert model == DATA / 'models' / MODEL and model.is_file()
         assert model.stat().st_size == MODEL_SIZE
+        mmproj = Path(profile['mmproj'])
+        assert mmproj == DATA / 'models' / MMPROJ and mmproj.is_file()
+        assert mmproj.stat().st_size == MMPROJ_SIZE
+        assert sha256_file(mmproj) == MMPROJ_SHA256
         assert profile['args'] == ['--model', str(model), '--alias', ALIAS, '--host', '127.0.0.1',
-                                   '--port', str(PORT), '-c', str(CONTEXT)]
+                                   '--port', str(PORT), '-c', str(CONTEXT),
+                                   '--mmproj', str(mmproj)]
         assert Path(profile['exe']) == CHECKOUT / 'engine-mg' / 'mg' and Path(profile['exe']).is_file()
         assert Path(profile['tok']) == CHECKOUT / 'engine-mg' / 'serve' / 'm5n_tok' and Path(profile['tok']).is_file()
         assert Path(profile['run']) == CHECKOUT / 'engine-mg' / 'serve' / 'run_server.sh' and Path(profile['run']).is_file()
@@ -321,6 +337,7 @@ def main():
             assert stat.S_IMODE(UNIT.stat().st_mode) & 0o022 == 0, \
                 'Existing unit file is group/world writable; chmod 644 it first'
         assert unit_bytes.count(b'--model %h/inference/scream-mg-1m/models/' + MODEL.encode()) == 1
+        assert unit_bytes.count(b'--mmproj %h/inference/scream-mg-1m/models/' + MMPROJ.encode()) == 1
 
         runtime = discover_runtime()
         agent_config_path = runtime['agent_config']

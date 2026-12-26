@@ -4,5 +4,5 @@
   "context": 1048576,
   "max_output": 32768,
   "reasoning": true,
-  "vision": false
+  "vision": true
 }

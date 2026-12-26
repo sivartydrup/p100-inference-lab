@@ -5,12 +5,9 @@ upstream **q4e** engine. Its engine ID is `scream-q4e`, its user unit is
 `p100-lab-scream-q4e.service`, it listens on loopback port 8092 and its
 gateway model ID is `scream-q4e-qwen4-35b-a3b-768k`.
 
-The existing `scream-qwen4` profile keeps its `strata-split-2` checkout,
-binary, model files, private key and unit. Q4E has a separate pinned
-checkout (`~/inference/scream-q4e`), data directory
+Q4E has its own pinned checkout (`~/inference/scream-q4e`), data directory
 (`~/inference/scream-q4e-768k`) and unit. Only one GPU engine can run at a
-time; the shared GPU guard refuses a start while another engine is
-active.
+time; the shared GPU guard refuses a start while another engine is active.
 
 ## Model note: the ISTA-DASLab GSQ-RCO IQ3_XXS file is not supported
 
@@ -18,41 +15,45 @@ The requested [ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF](https://huggingface.co/IS
 `IQ3_XXS` build is a standard GGUF, but it is **not uniform IQ3_XXS**.
 Its RCO per-tensor allocation mixes IQ1_M (2 tensors), IQ2_S (22),
 IQ2_XS (9), IQ2_XXS (11), IQ3_XXS (10), IQ3_S (66), IQ4_XS (20), Q4_K,
-Q5_K, Q6_K and Q8_0. The q4e kernels accept only these expert types
-(`engine-q4e/src/q4e.cu`, `dispatch_exp`): `Q4_K`, `Q5_K`, `Q6_K`,
-`Q6_KX`, `IQ3_S`, `IQ4_XS`. Loading the GSQ-RCO file would therefore stop
-at the first `IQ1_*`/`IQ2_*`/`IQ3_XXS` expert tensor with
-`q4e: no expert kernel for type ...`. Adding those kernels is engine work,
-not a profile change.
+Q5_K, Q6_K and Q8_0. Upstream main adds IQ3_XXS gate/up experts (repacked at
+load into IQ3_S layout) and IQ3_S/IQ4_XS down experts, so Unsloth UD-Q2_K_XL
+loads; the mixed GSQ-RCO file still contains IQ1_* and IQ2_* expert tensors
+that q4e has no kernels for and stops with `q4e: no expert kernel for type
+...`.
 
-This profile therefore uses the upstream-supported **Unsloth UD-Q3_K_XL**
-of Qwen4-35B-A3B on q4e. Upstream documents it as the 16 GB, long-context
-recipe: five q4e-supported expert types, 5.4 GB smaller than UD-Q4_K_XL,
-and faster reads after long conversations. Its second shard and the F16
-image projector are byte-identical to the already verified Unsloth
-UD-Q4_K_XL files, so the preparation script hard-links them instead of
-downloading or modifying them. The q4e-supported alternatives remain
-UD-Q4_K_XL, UD-Q5_K_XL and the abliterated UD-Q4_K_XL.
+This profile uses the upstream default **Unsloth UD-Q4_K_XL** of
+Qwen4-35B-A3B on q4e: both shards and the F16 image projector are in
+`~/inference/scream-q4e-768k/models`. The other q4e-supported choices are
+UD-Q3_K_XL, UD-Q5_K_XL, the abliterated UD-Q4_K_XL and UD-Q2_K_XL (quality
+against llama.cpp not yet measured for UD-Q2_K_XL).
 
 ## Host layout
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-q4e` at `64a73effbb591b9bc377aa2cecffa836487b4b7d` |
+| Pinned upstream checkout | `~/inference/scream-q4e` at `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d` |
 | q4e binary | `~/inference/scream-q4e/engine-q4e/build/q4e` |
 | Profile directory | `~/inference/scream-q4e-768k` |
 | Profiles | `profile.json` (four chats) and `profile-one.json` (one chat) |
 | Private API key | `~/inference/scream-q4e-768k/inference-key` (mode 600) |
-| Models | `~/inference/scream-q4e-768k/models` (UD-Q3_K_XL shard 1 downloaded; shard 2 and `mmproj-F16.gguf` hard-linked) |
+| Models | `~/inference/scream-q4e-768k/models` (UD-Q4_K_XL shards 00001 and 00002, and `mmproj-F16.gguf`) |
 | Strata server | `~/inference/scream-q4e-768k/strata-v0.2.9` (v0.2.9 plus `engine-q35/serve_qwen4.py`) |
 | Unit | `~/.config/systemd/user/p100-lab-scream-q4e.service` |
 
 `deploy/prepare-q4e.sh` performs the user-owned preparation. It refuses a
-different checkout revision, hard-links the verified shared files, runs
-the upstream `setup.sh --engine q4e --quant q3_k_xl`, creates the private
-key and sets the profile's model ID, port 8092 and API key. It writes
-nothing into the existing Qwen4 model directory and does not touch the
-running engine.
+different checkout revision, runs the upstream `setup.sh --engine q4e
+--quant q4_k_xl` (which downloads and checks any missing UD-Q4_K_XL shards
+and projector), creates the private key and sets the profile's model ID,
+port 8092 and API key. It does not start or stop the running engine.
+
+## Engine update — 23 December 2026
+
+Upstream main adds the `k_gemm3` read path (`Q4E_PF_G3`, enabled by default;
+`Q4E_PF_G3=0` restores the previous bits), measured at +7–10 % reading at
+125 W, and fixes the `Q4E_READ_POWER` race when a read starts while the
+power limit is being restored. The new read's last bits differ from
+`k_gemm`; no lossy switch is introduced. UD-Q3_K_XL remains unchanged and
+UD-Q2_K_XL is now loadable.
 
 ## Deployment
 
@@ -96,10 +97,10 @@ The profile is the upstream four-chat 768K configuration (`--batch 4`,
 slot 0 786,432 positions, extra slots 32,768/8,192 positions, MTP and
 prompt lookup). Host memory holds the K/V tier, token tables and parked
 conversations; the unit is bounded at 64G, as upstream requires 64 GB of
-RAM. The model and projector expose text, images and reasoning through
-the same Strata server API as the existing profile.
+RAM. The model and projector expose text, images and reasoning through the
+Strata server API.
 
 Verification on this host is limited to discovery and startup: an
 authenticated gateway request, streaming text and an image request are
 required before treating the profile as accepted. Measured expectations
-and limitations are in the upstream [Q4E guide](https://github.com/Megla123/Scream-P100/blob/main/docs/Q4E.md).
+and limitations are in the upstream [Q4E guide](https://github.com/Megla123/Scream-P100/blob/dcf333f43ab7d66db6cfccdbd7c0276b69771a1d/docs/Q4E.md).
