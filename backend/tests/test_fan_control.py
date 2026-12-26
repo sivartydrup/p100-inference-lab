@@ -91,6 +91,54 @@ def test_custom_starts_on_both_channels_and_manual_takes_over_one_channel():
     control.temperatures = lambda: temps
     control.guard()
     assert all(not row['custom'] and row['mode'] == 0 for row in control.status()['channels'].values())
+    temps[0] = 71
+    control.guard()
+    control.guard()
+    control.guard()
+    assert all(row['custom'] and row['mode'] == 1 and row['pwm'] == 255
+               for row in control.status()['channels'].values())
+
+
+def test_recovery_waits_for_cool_temperatures_and_both_tachometers():
+    control, hw = controller()
+    change(control, mode='manual')
+    change(control, pwm=128)
+    control.temperatures = lambda: (_ for _ in ()).throw(ValueError('telemetry missing'))
+    control.guard()
+    fault_version = control.version
+    control.temperatures = lambda: [72, 45]
+    for _ in range(4):
+        control.guard()
+    assert not control.healthy
+    control.temperatures = lambda: [71, 45]
+    for _ in range(2):
+        control.guard()
+    with pytest.raises(Conflict):
+        change(control, mode='manual')
+    hw.values['fan2']['rpm'] = 0
+    control.guard()
+    hw.values['fan2']['rpm'] = 4000
+    for _ in range(2):
+        control.guard()
+    assert not control.healthy
+    assert all(row['mode'] == 0 for row in hw.values.values())
+    control.guard()
+    assert control.healthy and control.fault is None and control.version != fault_version
+    assert hw.values['fan1']['mode'] == 1 and hw.values['fan1']['pwm'] == 128
+    assert hw.values['fan2']['mode'] == 2
+
+
+def test_operator_full_request_during_recovery_is_preserved():
+    control, hw = controller()
+    change(control, mode='manual')
+    control.temperatures = lambda: (_ for _ in ()).throw(ValueError('telemetry missing'))
+    control.guard()
+    change(control, mode='full')
+    control.temperatures = lambda: [40, 42]
+    for _ in range(3):
+        control.guard()
+    assert hw.values['fan1']['mode'] == 0
+    assert hw.values['fan2']['mode'] == 2
 
 
 @pytest.mark.parametrize('invalid', [
@@ -124,11 +172,13 @@ def test_temperature_loss_stall_and_write_failure_force_both_full():
     assert all(value['mode'] == 0 for value in hw.values.values())
     with pytest.raises(Conflict): change(control, mode='auto')
     control.temperatures = lambda: [40, 42]
+    for _ in range(3): control.guard()
     change(control, mode='manual')
     hw.values['fan1']['rpm'] = 0
     for _ in range(3): control.guard()
     assert all(value['mode'] == 0 for value in hw.values.values())
-    control.guard()
+    hw.values['fan1']['rpm'] = 4000
+    for _ in range(3): control.guard()
     change(control, mode='manual')
     original = hw.write
     def fail(channel, attribute, value):
