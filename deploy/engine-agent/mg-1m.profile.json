@@ -1,0 +1,8 @@
+{
+  "alias": "scream-mg-muse-glimmer-1.5-30b-1m",
+  "quantization": "Q4_K",
+  "context": 1048576,
+  "max_output": 32768,
+  "reasoning": true,
+  "vision": false
+}

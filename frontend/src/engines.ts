@@ -10,6 +10,7 @@ export const engineNames: Record<string, string> = {
   'scream-m5n': 'Scream M5N 256K',
   'scream-mg': 'Scream MG 1M',
   'scream-ds41': 'Scream DS4 512K',
+  everflow: 'Everflow Music Generator (ACE-Step)',
   'scream-two-agent': 'Scream P100 Two Agents (Queued 256K)',
   'scream-two-agent-simultaneous': 'Scream P100 Two Agents (Simultaneous 256K)',
   'scream-worker-pool': 'Scream P100 Orchestrator + Worker Pool',

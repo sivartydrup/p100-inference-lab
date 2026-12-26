@@ -2,7 +2,7 @@
 
 The optional host agent observes and controls fixed systemd user units in
 the existing engine account's user manager. It supports Kmic and optional
-units for Kmic MoE, Strata, Scream P100, Inkling 2 Mini, PXA and qr0n. The base dashboard
+units for Kmic MoE, Strata, Scream P100, Scream Q4E, Scream M5N, Scream MG, Inkling 2 Mini, PXA and qr0n. The base dashboard
 starts in read-only mode.
 
 Kmic supports an optional [host catalog and next-start configuration](MODEL_LIBRARY.md).

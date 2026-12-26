@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
-import { readTelemetry } from "./telemetryStream";
+import { followTelemetry, readTelemetry } from "./telemetryStream";
 import { FanMonitoring, type Fans } from "./FanMonitoring";
 import { EngineServices, type Engine } from "./EngineServices";
 import type { Library } from "./ModelLibrary";
@@ -307,6 +307,7 @@ function App() {
   const modelsFetchedAt = useRef(0);
   const [streamStatus, setStreamStatus] = useState("Polling every 5 seconds");
   const streamAvailable = data?.system.telemetry_stream === true;
+  const requestStreamAvailable = data?.engines.requests != null && data.engines.requests.state !== "not_configured";
 
   const recordSystem = (system: System) => {
     setHistory((previous) => [...previous.slice(-(HISTORY_LIMIT - 1)), system]);
@@ -355,6 +356,19 @@ function App() {
       document.removeEventListener("visibilitychange", visibility);
     };
   }, [connected, streamAvailable, token, refreshSequence]);
+
+  useEffect(() => {
+    if (!connected || !requestStreamAvailable) return;
+    return followTelemetry<{ requests?: RequestSnapshot }>(
+      "/api/inference/stream", token, (frame) => {
+        if (!frame.requests) return;
+        setData((previous) => previous ? {
+          ...previous,
+          engines: { ...previous.engines, requests: frame.requests },
+        } : previous);
+      },
+    );
+  }, [connected, requestStreamAvailable, token]);
 
   async function api(path: string, signal: AbortSignal) {
     const response = await fetch("/api/" + path, {

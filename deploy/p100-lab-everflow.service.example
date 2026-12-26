@@ -1,0 +1,25 @@
+[Unit]
+Description=Everflow ACE-Step 3.5B music generation service
+ConditionPathExists=/home/trav/everflow-generator/.venv/bin/uvicorn
+ConditionPathExists=/home/trav/everflow-generator/gen-token
+ConditionPathExists=/home/trav/everflow-generator/models/ace-step/ace_step_transformer/config.json
+
+[Service]
+Type=exec
+UMask=0077
+NoNewPrivileges=yes
+WorkingDirectory=/home/trav/everflow-generator
+Environment=MODEL=ace-step
+Environment=WORKERS=2
+Environment=ACE_DTYPE=float16
+Environment=CHECKPOINT_DIR=/home/trav/everflow-generator/models/ace-step
+Environment=OUTPUT_DIR=/home/trav/everflow-generator/output
+Environment=PORT=8080
+Environment=GEN_TOKEN_FILE=/home/trav/everflow-generator/gen-token
+ExecStartPre=/bin/sh /home/trav/.config/p100-gateway/gpu-engine-idle.sh %n
+ExecStart=/home/trav/everflow-generator/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8080
+Restart=on-failure
+RestartSec=10
+MemoryMax=64G
+MemorySwapMax=0
+TimeoutStopSec=30

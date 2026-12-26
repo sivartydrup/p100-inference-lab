@@ -30,6 +30,36 @@ test('stream parser handles chunk boundaries, ignores repeats and bounds frames'
     { accepted: [], aborted: true }, { accepted: [], aborted: true }]);
 });
 
+test('inference stream updates live request activity', async ({ page }) => {
+  let inferenceRequests = 0;
+  const request = { id: 7, engine: 'scream-m5n', model: 'live-model', started_at: Date.now() / 1000,
+    status: 'responding', prompt_tokens: 10, completion_tokens: 2,
+    prefill_tokens_per_second: 20, generation_tokens_per_second: 30 };
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/inference/stream') {
+      inferenceRequests++;
+      const frame = { mode: 'live', telemetry_stream: true, sample_sequence: inferenceRequests, sample_age_ms: 0,
+        requests: { state: 'live', sampled_at: Date.now() / 1000, active_count: 1, active: [request], recent: [] } };
+      return route.fulfill({ contentType: 'text/event-stream', body: `event: telemetry\ndata: ${JSON.stringify(frame)}\n\n` });
+    }
+    const key = path.split('/').pop()!;
+    if (key === 'engines') {
+      return route.fulfill({ json: { controls_enabled: false, items: [
+        { id: 'scream-m5n', unit: 'p100-lab-scream-m5n.service', state: 'active', ready: true, note: 'Live service' },
+      ], requests: { state: 'live', sampled_at: Date.now() / 1000, active_count: 0, active: [], recent: [] } } });
+    }
+    await route.fulfill({ json: fixture[key] });
+  });
+  await page.goto('/');
+  await page.getByLabel('Access token').fill(token);
+  await page.getByRole('button', { name: 'Connect', exact: true }).click();
+  await expect.poll(() => inferenceRequests).toBeGreaterThan(0);
+  const active = page.getByRole('region', { name: 'Active requests' });
+  await expect(active.getByRole('heading', { name: '1 active request' })).toBeVisible();
+  await expect(active.getByText('responding', { exact: true })).toBeVisible();
+});
+
 for (const stale of [false, true]) {
   test(`authenticated stream ${stale ? 'rejects stale frames and falls back' : 'updates telemetry and clears on disconnect'}`, async ({ page }) => {
     let streams = 0;

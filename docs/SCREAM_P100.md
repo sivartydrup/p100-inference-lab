@@ -84,7 +84,23 @@ Generate the second profile with the pinned upstream
 and pass the existing model, MTP, tokenizer, and vision paths. Create the
 separate logs directory before startup and save the profile to
 `~/inference/scream-flash-next-512k/profile.json`. Give it the 512K model
-ID, loopback port 8087, and its own private API key. Install the
+ID, loopback port 8087, and its own private API key. From this lab checkout,
+apply the idle parking patch before (re)building the engine, then configure
+the generated 512K profile:
+
+```bash
+git -C ~/inference/scream-p100 apply "$PWD/deploy/scream-idle-park.patch"
+(cd ~/inference/scream-p100 && CUDA=/usr/local/cuda-12.8 bash build.sh)
+python3 deploy/set-scream-cache.py ~/inference/scream-flash-next-512k/profile.json
+```
+
+The profile keeps its idle KV cache on the GPUs for 10 minutes before parking
+it in RAM when the KV cache is borrowing expert slots. The parked conversation
+cache has a budget of 6.5 GiB. These settings are passed by the 512K profile.
+Other profiles retain the engine's 120-second default unless they set their own
+idle parking delay.
+
+Install the
 [512K unit](../deploy/p100-lab-scream-512k.service.example), then admit the
 `scream-512k` endpoint with context 524288 in the agent and gateway.
 The [upstream profile guide](https://github.com/Megla123/Scream-P100/blob/main/docs/GUIDE.md#install)
@@ -104,6 +120,29 @@ preparing the pinned upstream artifacts. The launcher takes a private key
 from `~/.config/p100-gateway/inkling-key` and listens on `127.0.0.1:8086`.
 Add the `inkling` unit and profile to the host agent and gateway with
 the same procedure as Scream. The launcher accepts inline image data URLs.
+
+## Scream Q4E (Qwen4 35B A3B)
+
+The separate [Qwen4 35B A3B 768K on Scream Q4E](QWEN4_Q4E.md) profile uses the
+upstream `q4e` engine on its own checkout and service unit. Its engine ID is
+`scream-q4e`, its gateway model ID is `scream-q4e-qwen4-35b-a3b-768k`, and it
+serves UD-Q4_K_XL at 786,432 tokens with embedded MTP and CPU image input.
+
+## Muse Glimmer 1.5 on Scream MG
+
+The separate [Muse Glimmer 1.5 on Scream MG](MG.md) profile uses the upstream
+`engine-mg` on its own checkout and service unit. Its engine ID is `scream-mg`,
+its gateway model ID is `scream-mg-muse-glimmer-1.5-30b-1m`, and it keeps the
+full 1,048,576-token context on the cards. Pictures are not supported by the
+upstream engine yet.
+
+## Mistral 5 Nano on Scream M5N
+
+The separate [Mistral 5 Nano on Scream M5N](M5N.md) profile uses the upstream
+`engine-m5n` on its own checkout and service unit. Its engine ID is
+`scream-m5n`, its gateway model ID is `scream-m5n-nemochonk-nano-95b-a7b-256k`,
+and it serves the Unsloth UD-Q8_K_XL build at 262,144 tokens with CPU image
+encoding.
 
 Host acceptance reports are private operator artifacts, excluded from this repository.
 The historical checks exercised streaming, tool calls and image input at 150 W per card.
