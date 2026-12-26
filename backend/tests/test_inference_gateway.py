@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 
@@ -92,3 +93,81 @@ def test_discovery_streaming_and_offline_routing(tmp_path):
         with client.stream('POST', '/v1/chat/completions', headers=headers, json=payload) as response:
             assert response.headers['Content-Type'] == 'text/event-stream'
             assert b''.join(response.iter_bytes()) == event + b'data: [DONE]\n\n'
+
+
+@pytest.mark.parametrize(('close_after', 'status'), [('content', 'interrupted'), ('finish', 'completed')])
+def test_downstream_close_during_stream_teardown(tmp_path, close_after, status):
+    key = 'g' * 64
+    upstream_key = 'u' * 64
+    for name, value in [('gateway', key), ('backend', upstream_key)]:
+        path = tmp_path / name
+        path.write_text(value)
+        path.chmod(0o600)
+    config = Configuration.model_validate({
+        'key_file': tmp_path / 'gateway',
+        'upstreams': {'scream-m5n': {'url': 'http://127.0.0.1:8093', 'key_file': tmp_path / 'backend'}},
+        'models': {'m5n-model': {'engine': 'scream-m5n', 'name': 'M5N', 'context': 262144,
+                                 'max_output': 4096}},
+    })
+    content = b'data: {"choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+    finish = (b'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],'
+              b'"usage":{"prompt_tokens":5,"completion_tokens":1},'
+              b'"timings":{"predicted_per_second":50}}\n\n')
+
+    class WaitingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield content
+            if close_after == 'finish':
+                yield finish
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            pass
+
+    def upstream(request):
+        if request.method == 'GET':
+            return httpx.Response(200, json={'data': [{'id': 'm5n-model'}]})
+        return httpx.Response(200, stream=WaitingStream(),
+                              headers={'Content-Type': 'text/event-stream'})
+
+    telemetry_file = tmp_path / 'requests.json'
+    app = create_app(config, transport=httpx.MockTransport(upstream), telemetry_file=telemetry_file)
+
+    async def scenario():
+        async with app.router.lifespan_context(app):
+            body = json.dumps({'model': 'm5n-model', 'stream': True,
+                               'messages': [{'role': 'user', 'content': 'hi'}]}).encode()
+            disconnect = asyncio.Event()
+            request_sent = False
+            sent = bytearray()
+
+            async def receive():
+                nonlocal request_sent
+                if not request_sent:
+                    request_sent = True
+                    return {'type': 'http.request', 'body': body, 'more_body': False}
+                await disconnect.wait()
+                return {'type': 'http.disconnect'}
+
+            async def send(message):
+                if message['type'] == 'http.response.body':
+                    sent.extend(message.get('body', b''))
+                    marker = b'"finish_reason":"stop"' if close_after == 'finish' else b'"content":"hi"'
+                    if marker in sent:
+                        disconnect.set()
+
+            scope = {
+                'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1',
+                'method': 'POST', 'scheme': 'http', 'path': '/v1/chat/completions',
+                'raw_path': b'/v1/chat/completions', 'query_string': b'', 'root_path': '',
+                'headers': [(b'host', b'192.168.0.188:8090'),
+                            (b'authorization', b'Bearer ' + key.encode()),
+                            (b'content-type', b'application/json'),
+                            (b'content-length', str(len(body)).encode())],
+                'client': ('127.0.0.1', 12345), 'server': ('192.168.0.188', 8090),
+            }
+            await asyncio.wait_for(app(scope, receive, send), timeout=5)
+        history = json.loads(telemetry_file.with_name('requests-history.json').read_text())
+        assert history['recent'][0]['status'] == status
+
+    asyncio.run(scenario())

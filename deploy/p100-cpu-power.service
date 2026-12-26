@@ -1,0 +1,19 @@
+[Unit]
+Description=P100 host Intel RAPL package power sampler
+After=local-fs.target
+ConditionPathExists=/sys/class/powercap/intel-rapl:0/energy_uj
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/p100-cpu-power/cpu_power_agent.py --output /var/lib/p100-inference-telemetry/cpu_power.json
+Restart=always
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/p100-inference-telemetry
+ReadOnlyPaths=/sys/class/powercap
+
+[Install]
+WantedBy=multi-user.target

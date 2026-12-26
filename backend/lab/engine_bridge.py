@@ -1,5 +1,6 @@
 """Private, bounded Unix-socket transport. No host commands in the API."""
 import json
+import math
 import socket
 
 
@@ -7,18 +8,19 @@ class EngineUnavailable(RuntimeError):
     pass
 
 
-def exchange(path, token, operation, selection=None, *, engine='kmic'):
-    payload = {'token': token, 'operation': operation}
-    if engine != 'kmic':
-        payload['engine'] = engine
-    if selection is not None:
-        payload['selection'] = selection
+def exchange(path, token, operation, *, engine, timeout=8.0):
+    if not isinstance(engine, str) or not engine:
+        raise EngineUnavailable('Engine agent unavailable')
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout):
+        raise EngineUnavailable('Engine agent unavailable')
+    timeout = max(0.25, min(8.0, float(timeout)))
+    payload = {'token': token, 'operation': operation, 'engine': engine}
     request = json.dumps(payload).encode() + b'\n'
     if len(request) > 4096:
         raise EngineUnavailable('Engine agent unavailable')
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
-            connection.settimeout(8)
+            connection.settimeout(timeout)
             connection.connect(str(path))
             connection.sendall(request)
             with connection.makefile('rb') as stream:
