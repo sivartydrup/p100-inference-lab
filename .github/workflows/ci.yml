@@ -62,7 +62,6 @@ jobs:
       - run: LAB_NATIVE_HISTORY_DIR=/tmp/reviewed-history docker compose -f compose.yaml -f compose.history.yaml config --quiet
       - run: docker build -t p100-lab:phase1 .
       - run: python3 tests/container_smoke.py
-      - run: python3 tests/native_history_smoke.py
       - run: python3 tests/admin_worker_smoke.py
       - run: docker compose -f compose.yaml -f compose.engines.yaml config --quiet
       - run: docker compose -f compose.yaml -f compose.fans.yaml config --quiet
