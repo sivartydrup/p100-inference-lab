@@ -78,6 +78,20 @@ def test_control_is_disabled_by_default_and_unknown_outcome_is_audited(tmp_path)
             (ENGINE, 'start', 'unknown_or_refused')]
 
 
+def test_control_blocked_during_model_switch(tmp_path, monkeypatch):
+    telemetry = tmp_path / 'requests.json'
+    monkeypatch.setenv('LAB_INFERENCE_TELEMETRY_FILE', str(telemetry))
+    (tmp_path / 'model-lifecycle.json').write_text('{"switching": true, "phase": "loading"}')
+    with TestClient(create_app(settings(tmp_path))) as client, patch('lab.main.engine_exchange') as agent:
+        response = client.post(f'/api/engines/{ENGINE}/control', headers=ADMIN,
+                               json={'action': 'stop'})
+        assert response.status_code == 409
+        assert 'model switch' in response.json()['detail'].lower()
+        agent.assert_not_called()
+    with sqlite3.connect(tmp_path / 'lab.db') as connection:
+        assert connection.execute('SELECT COUNT(*) FROM audit').fetchone()[0] == 0
+
+
 def test_engine_agent_status_and_unavailable_state(tmp_path):
     status = status_for(ENGINE, model='nemochonk-95b')
 

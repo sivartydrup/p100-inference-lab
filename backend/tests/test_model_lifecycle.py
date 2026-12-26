@@ -10,7 +10,7 @@ if os.name != 'posix':
     pytest.skip('The inference gateway runs on the Linux host', allow_module_level=True)
 
 from lab.inference_gateway import Configuration, create_app
-from lab.model_lifecycle import LifecycleConfig, ModelLifecycle
+from lab.model_lifecycle import LifecycleConfig, LifecycleError, ModelLifecycle
 
 
 def write_secret(path, value):
@@ -139,10 +139,12 @@ def test_gateway_loads_idle_model_and_keeps_loaded_model_untouched(tmp_path):
         assert response.text == 'data: [DONE]\n\n'
         assert mock.calls == [('scream-m5n', 'stop'), ('scream-mg', 'start')]
         assert mock.chat_requests == [('scream-mg', payload)]
-        rows = {row['id']: row for row in client.get('/v1/models', headers=auth).json()['data']}
+        models = client.get('/v1/models', headers=auth).json()
+        rows = {row['id']: row for row in models['data']}
         assert rows['m5n-alias']['available'] is False
         assert rows['mg-alias']['available'] is True
         assert rows['mg-alias']['loaded'] is True
+        assert models['lifecycle']['phase'] == 'idle'
         status = client.get('/api/model-lifecycle', headers=auth).json()
         assert status['switching'] is False
         assert status['last_error'] is None
@@ -377,7 +379,8 @@ def test_load_timeout_stops_target_and_sets_failure_cooldown(tmp_path):
         client = NeverReady(None)
         lifecycle, _ = make_lifecycle(tmp_path, client=client,
                                       load_timeout_seconds=1,
-                                      failure_cooldown_seconds=60)
+                                      failure_cooldown_seconds=60,
+                                      rollback_on_failure=False)
         admitted = await lifecycle.admit('mg-alias', 'scream-mg')
         assert admitted.error.code == 'model_load_failed'
         assert client.controls == [('scream-m5n', 'stop'), ('scream-mg', 'start'),
@@ -472,5 +475,103 @@ def test_recent_completion_grace_blocks_switch(tmp_path):
         admitted = await lifecycle.admit('mg-alias', 'scream-mg')
         assert admitted.error.code == 'model_busy'
         assert client.controls == []
+
+    asyncio.run(scenario())
+
+
+def test_failed_start_rolls_back_old_engine(tmp_path):
+    async def scenario():
+        class FailTargetStart(FakeDashboardClient):
+            async def post(self, url, headers=None, json=None, timeout=None):
+                engine = url.split('/')[5]
+                action = json['action']
+                self.controls.append((engine, action))
+                if action == 'start' and engine == 'scream-mg':
+                    return FakeResponse(503, {'detail': 'refused'})
+                if action == 'stop':
+                    self.loaded[engine] = None
+                elif action == 'start':
+                    self.loaded[engine] = 'm5n-alias' if engine == 'scream-m5n' else 'mg-alias'
+                return FakeResponse(200, {'accepted': True, 'operation': action})
+
+        client = FailTargetStart(None)
+        lifecycle, _ = make_lifecycle(
+            tmp_path, client=client, start_retry_timeout_seconds=1,
+            failure_cooldown_seconds=60, rollback_on_failure=True)
+        admitted = await lifecycle.admit('mg-alias', 'scream-mg')
+        assert admitted.error.code == 'model_load_failed'
+        assert 'restored' in admitted.error.message.lower()
+        assert client.loaded['scream-m5n'] == 'm5n-alias'
+        assert client.controls[0] == ('scream-m5n', 'stop')
+        assert client.controls[-1] == ('scream-m5n', 'start')
+        await lifecycle.close()
+
+    asyncio.run(scenario())
+
+
+def test_status_file_updates_waiters_and_elapsed(tmp_path):
+    async def scenario():
+        client = FakeDashboardClient(None)
+        client.block_start = True
+        lifecycle, _ = make_lifecycle(
+            tmp_path, client=client, max_waiters=3, switch_cooldown_seconds=30)
+        await lifecycle.start()
+        first = asyncio.create_task(lifecycle.admit('mg-alias', 'scream-mg'))
+        await asyncio.wait_for(client.started.wait(), 2)
+        second = asyncio.create_task(lifecycle.admit('mg-alias', 'scream-mg'))
+        await asyncio.sleep(0.2)
+        snapshot = json.loads((tmp_path / 'model-lifecycle.json').read_text())
+        assert snapshot['switching'] is True
+        assert snapshot['waiters'] == 2
+        await asyncio.sleep(1.2)
+        snapshot = json.loads((tmp_path / 'model-lifecycle.json').read_text())
+        assert snapshot['elapsed_seconds'] >= 1
+        client.gate.set()
+        results = await asyncio.gather(first, second)
+        assert all(result.error is None for result in results)
+        snapshot = json.loads((tmp_path / 'model-lifecycle.json').read_text())
+        assert snapshot['phase'] == 'idle'
+        assert snapshot['waiters'] == 0
+        assert snapshot['cooldown_seconds'] > 0
+        await lifecycle.close()
+
+    asyncio.run(scenario())
+
+
+def test_startup_restores_history_and_reconciles_loaded_engine(tmp_path):
+    async def scenario():
+        config, _ = fake_config(tmp_path)
+        config.status_file.write_text(json.dumps({
+            'last_success_engine': 'scream-mg',
+            'last_outcome': {
+                'code': 'ok', 'message': 'Loaded mg-alias',
+                'target_model': 'mg-alias', 'finished_at': 1.0,
+            },
+        }))
+        lifecycle, _ = make_lifecycle(tmp_path)
+        assert lifecycle.status()['last_success_engine'] == 'scream-mg'
+        assert lifecycle.status()['last_outcome']['code'] == 'ok'
+        await lifecycle.reconcile()
+        assert lifecycle.status()['last_success_engine'] == 'scream-m5n'
+        assert lifecycle.status()['last_outcome']['target_model'] == 'm5n-alias'
+        assert lifecycle.status()['phase'] == 'idle'
+        await lifecycle.close()
+
+    asyncio.run(scenario())
+
+
+def test_cooldown_error_is_per_target(tmp_path):
+    import time
+
+    async def scenario():
+        lifecycle, _ = make_lifecycle(tmp_path, failure_cooldown_seconds=60)
+        lifecycle._cooldown_until = time.monotonic() + 60
+        lifecycle._last_error = LifecycleError(503, 'model_load_failed', 'mg failed')
+        lifecycle._last_error_alias = 'mg-alias'
+        same = lifecycle._cooldown_error('mg-alias')
+        other = lifecycle._cooldown_error('m5n-alias')
+        assert same.code == 'model_load_failed'
+        assert other.code == 'model_switch_cooldown'
+        await lifecycle.close()
 
     asyncio.run(scenario())

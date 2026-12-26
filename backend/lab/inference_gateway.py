@@ -122,6 +122,8 @@ def create_app(config, *, transport=None, telemetry_file=None):
                     api_token=lifecycle_api_token,
                     control_token=lifecycle_control_token,
                 )
+                await lifecycle.reconcile()
+                await lifecycle.start()
             app.state.lifecycle = lifecycle
             publisher = asyncio.create_task(publish_snapshots()) if telemetry is not None else None
             try:
@@ -193,7 +195,16 @@ def create_app(config, *, transport=None, telemetry_file=None):
                          'architecture': {'input_modalities': ['text', 'image'] if model.vision else ['text'],
                                           'output_modalities': ['text']},
                          'supported_endpoint_types': ['openai']})
-        return {'object': 'list', 'data': rows}
+        payload = {'object': 'list', 'data': rows}
+        if lifecycle is not None:
+            status = lifecycle.status()
+            payload['lifecycle'] = {
+                key: status.get(key)
+                for key in ('enabled', 'phase', 'switching', 'target_model',
+                            'target_engine', 'old_engine', 'waiters',
+                            'elapsed_seconds', 'cooldown_seconds')
+            }
+        return payload
 
     @app.get('/api/model-lifecycle')
     async def model_lifecycle_status():

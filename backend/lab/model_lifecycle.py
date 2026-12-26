@@ -69,9 +69,11 @@ class LifecycleConfig(BaseModel):
     wait_timeout_seconds: float = Field(default=900, ge=1, le=3600)
     load_timeout_seconds: float = Field(default=900, ge=1, le=3600)
     stop_timeout_seconds: float = Field(default=60, ge=1, le=600)
+    start_retry_timeout_seconds: float | None = Field(default=None, ge=1, le=600)
     idle_grace_seconds: float = Field(default=3, ge=0, le=60)
     switch_cooldown_seconds: float = Field(default=30, ge=0, le=3600)
     failure_cooldown_seconds: float = Field(default=60, ge=0, le=3600)
+    rollback_on_failure: bool = True
     max_waiters: int = Field(default=4, ge=1, le=32)
     meminfo_path: Path = Path('/proc/meminfo')
     disk_path: Path = Path('/')
@@ -159,6 +161,9 @@ class ModelLifecycle:
         self._last_error_alias: str | None = None
         self._last_success_engine: str | None = None
         self._cooldown_until = 0.0
+        self._epoch = 0
+        self._status_task: asyncio.Task | None = None
+        self._restore_previous_status()
         self._publish_status()
 
     def _rule(self, alias):
@@ -215,6 +220,80 @@ class ModelLifecycle:
         except OSError:
             logger.warning('Could not publish model lifecycle status')
 
+    def _restore_previous_status(self):
+        path = self.config.status_file
+        if path is None:
+            return
+        try:
+            raw = path.read_bytes()
+            if len(raw) > 65536:
+                return
+            data = json.loads(raw)
+        except (OSError, ValueError):
+            return
+        if not isinstance(data, dict):
+            return
+        engine = data.get('last_success_engine')
+        if isinstance(engine, str) and engine in self.upstreams:
+            self._last_success_engine = engine
+        outcome = data.get('last_outcome')
+        if isinstance(outcome, dict):
+            clean = {
+                key: outcome[key]
+                for key in ('code', 'message', 'target_model', 'finished_at')
+                if key in outcome
+            }
+            if isinstance(clean.get('code'), str) and isinstance(clean.get('message'), str):
+                self._last_outcome = clean
+                if clean['code'] != 'ok':
+                    self._last_error = LifecycleError(
+                        503, clean['code'], clean['message'])
+                    target = clean.get('target_model')
+                    self._last_error_alias = target if isinstance(target, str) else None
+
+    async def start(self):
+        if self._status_task is None and self.config.status_file is not None:
+            self._status_task = asyncio.create_task(self._status_loop())
+
+    async def _status_loop(self):
+        try:
+            while True:
+                await asyncio.sleep(1)
+                try:
+                    await asyncio.to_thread(self._publish_status)
+                except Exception:
+                    logger.warning('Could not publish periodic model lifecycle status')
+        except asyncio.CancelledError:
+            raise
+
+    async def reconcile(self):
+        """Reconcile status with the actual units after a gateway restart."""
+        self._phase = 'idle'
+        self._switch = None
+        self._publish_status()
+        try:
+            loaded = await self._probe_loaded_engines()
+        except Exception:
+            logger.warning('Could not reconcile loaded engines after startup')
+            return
+        if len(loaded) == 1:
+            engine, alias = next(iter(loaded.items()))
+            self._last_success_engine = engine
+            previous = self._last_outcome or {}
+            if previous.get('code') != 'ok' or previous.get('target_model') != alias:
+                self._last_outcome = {
+                    'code': 'ok',
+                    'message': f'Loaded {alias}',
+                    'target_model': alias,
+                    'finished_at': time.time(),
+                }
+            self._last_error = None
+            self._last_error_alias = None
+        elif len(loaded) > 1:
+            logger.warning('Multiple engines are loaded at lifecycle startup: %s',
+                           ', '.join(sorted(loaded)))
+        self._publish_status()
+
     def _remember_error(self, error, alias):
         self._last_error = error
         self._last_error_alias = alias
@@ -238,12 +317,12 @@ class ModelLifecycle:
         }
         self._publish_status()
 
-    def _cooldown_error(self):
+    def _cooldown_error(self, alias):
         remaining = self._cooldown_until - time.monotonic()
         if remaining <= 0:
             return None
         retry = max(1, int(math.ceil(remaining)))
-        if self._last_error is not None and self._last_error_alias is not None:
+        if (self._last_error is not None and self._last_error_alias == alias):
             return LifecycleError(
                 self._last_error.status_code, self._last_error.code,
                 f'{self._last_error.message} Retry after the cooldown.',
@@ -251,23 +330,32 @@ class ModelLifecycle:
             )
         return LifecycleError(
             503, 'model_switch_cooldown',
-            'A model was switched recently; retry shortly.', retry_after=retry,
+            'A model switch is cooling down; retry shortly.', retry_after=retry,
         )
 
     async def close(self):
+        status_task = self._status_task
+        self._status_task = None
+        if status_task is not None:
+            status_task.cancel()
+            try:
+                await status_task
+            except asyncio.CancelledError:
+                pass
         switch = self._switch
-        if switch is None or switch.task is None:
-            return
-        switch.task.cancel()
-        try:
-            await switch.task
-        except asyncio.CancelledError:
-            pass
-        if not switch.future.done():
-            switch.future.set_result(SwitchOutcome(
-                False, LifecycleError(503, 'model_switching',
-                                      'The gateway is shutting down.')))
-        self._switch = None
+        if switch is not None and switch.task is not None:
+            switch.task.cancel()
+            try:
+                await switch.task
+            except asyncio.CancelledError:
+                pass
+            if not switch.future.done():
+                switch.future.set_result(SwitchOutcome(
+                    False, LifecycleError(503, 'model_switching',
+                                          'The gateway is shutting down.')))
+            self._switch = None
+        self._phase = 'idle'
+        self._publish_status()
 
     async def _current_models(self, engine):
         upstream = self.upstreams.get(engine)
@@ -407,10 +495,72 @@ class ModelLifecycle:
             pass
         return None
 
-    def _static_preflight(self, alias, old_engine=None, old_alias=None):
+    def _systemd_env(self):
+        env = os.environ.copy()
+        runtime_dir = env.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+        env['XDG_RUNTIME_DIR'] = runtime_dir
+        env.setdefault('DBUS_SESSION_BUS_ADDRESS', f'unix:path={runtime_dir}/bus')
+        return env
+
+    def _systemd_memory_bytes(self, engine):
+        unit = SYSTEMD_USER_UNITS.get(engine)
+        if unit is None:
+            return None
+        try:
+            result = subprocess.run(
+                ['/usr/bin/systemctl', '--user', 'show', unit,
+                 '--property=MemoryCurrent', '--value'],
+                env=self._systemd_env(), text=True, capture_output=True,
+                timeout=3, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        value = result.stdout.strip()
+        if result.returncode != 0 or not value.isdigit():
+            return None
+        memory = int(value)
+        if memory <= 0 or memory >= (1 << 62):
+            return None
+        return memory
+
+    def _systemd_active(self, engine):
+        unit = SYSTEMD_USER_UNITS.get(engine)
+        if unit is None:
+            return None
+        try:
+            result = subprocess.run(
+                ['/usr/bin/systemctl', '--user', 'show', unit,
+                 '--property=ActiveState', '--value'],
+                env=self._systemd_env(), text=True, capture_output=True,
+                timeout=3, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0:
+            return None
+        return result.stdout.strip() in {'active', 'activating', 'deactivating', 'reloading'}
+
+    async def _wait_engine_stopped(self, engine, deadline):
+        while True:
+            if self.config.controller == 'systemd_user':
+                active = await asyncio.to_thread(self._systemd_active, engine)
+                stopped = active is False
+            else:
+                stopped = (not await self._current_models(engine) and
+                           not await self._health_ready(engine))
+            if stopped:
+                return None
+            if time.monotonic() >= deadline:
+                return LifecycleError(
+                    503, 'model_load_failed',
+                    f'{engine} did not stop within {int(self.config.stop_timeout_seconds)} seconds.',
+                )
+            await asyncio.sleep(0.25)
+
+    async def _static_preflight(self, alias, old_engine=None, old_alias=None):
         rule = self._rule(alias)
         for required in rule.required_paths:
-            if not required.exists() or not os.access(required, os.R_OK):
+            if not required.is_file() or not os.access(required, os.R_OK):
                 return LifecycleError(503, 'model_preflight_failed',
                                       f'Required model files for {alias} are unavailable.')
         if rule.min_free_disk_gb > 0:
@@ -429,8 +579,13 @@ class ModelLifecycle:
                                       f'Could not verify available RAM for {alias}.')
             estimate = available
             if old_engine is not None and old_alias is not None:
-                old_rule = self._rule(old_alias)
-                estimate += int(old_rule.min_free_ram_gb * GIB)
+                old_memory = None
+                if self.config.controller == 'systemd_user':
+                    old_memory = await asyncio.to_thread(self._systemd_memory_bytes, old_engine)
+                if old_memory is None:
+                    old_rule = self._rule(old_alias)
+                    old_memory = int(old_rule.min_free_ram_gb * GIB)
+                estimate += old_memory
             if estimate < rule.min_free_ram_gb * GIB:
                 return LifecycleError(503, 'model_preflight_failed',
                                       f'Insufficient free RAM to load {alias}.')
@@ -557,6 +712,45 @@ class ModelLifecycle:
                                       'Insufficient free RAM after stopping the current model.')
             await asyncio.sleep(0.5)
 
+    async def _rollback_old_engine(self, state, alias, error):
+        if (not self.config.rollback_on_failure or state.old_engine is None or
+                state.old_alias is None):
+            return error
+        old_engine = state.old_engine
+        old_alias = state.old_alias
+        logger.warning('Rolling back to %s after failed load of %s', old_alias, alias)
+        state.phase = 'rollback'
+        self._phase = 'rollback'
+        self._publish_status()
+        ok, message = await self._control(old_engine, 'start')
+        if not ok:
+            return LifecycleError(
+                error.status_code, error.code,
+                f'{error.message} Restoring {old_alias} failed: {message}',
+                retry_after=error.retry_after,
+            )
+        old_rule = self._rule(old_alias)
+        deadline = time.monotonic() + (
+            old_rule.load_timeout_seconds or self.config.load_timeout_seconds)
+        while time.monotonic() < deadline:
+            if (old_alias in await self._current_models(old_engine) and
+                    await self._health_ready(old_engine)):
+                return LifecycleError(
+                    error.status_code, error.code,
+                    f'{error.message} Previous model {old_alias} was restored.',
+                    retry_after=error.retry_after,
+                )
+            await asyncio.sleep(0.5)
+        try:
+            await asyncio.wait_for(self._control(old_engine, 'stop'), timeout=8)
+        except Exception:
+            logger.warning('Timed-out rollback engine could not be stopped')
+        return LifecycleError(
+            error.status_code, error.code,
+            f'{error.message} Previous model {old_alias} did not become ready.',
+            retry_after=error.retry_after,
+        )
+
     async def _perform_switch(self, state, alias):
         rule = self._rule(alias)
         load_timeout = rule.load_timeout_seconds or self.config.load_timeout_seconds
@@ -570,7 +764,7 @@ class ModelLifecycle:
                 f'{old_alias or old_engine} is busy ({reason}); {alias} cannot be loaded until it is idle.',
                 retry_after=10,
             ))
-        preflight = self._static_preflight(alias, old_engine, old_alias)
+        preflight = await self._static_preflight(alias, old_engine, old_alias)
         if preflight is not None:
             return SwitchOutcome(False, preflight)
         dashboard = await self._dashboard_status(state.engine, old_engine)
@@ -578,6 +772,15 @@ class ModelLifecycle:
             return SwitchOutcome(False, dashboard)
 
         if old_engine is not None:
+            # Re-check after async preflight so a direct client request cannot
+            # be interrupted between admission and stopping the engine.
+            busy, reason = await self._engine_busy(old_engine)
+            if busy:
+                return SwitchOutcome(False, LifecycleError(
+                    503, 'model_busy',
+                    f'{old_alias or old_engine} is busy ({reason}); {alias} cannot be loaded until it is idle.',
+                    retry_after=10,
+                ))
             state.phase = 'stopping'
             self._phase = 'stopping'
             self._publish_status()
@@ -586,12 +789,18 @@ class ModelLifecycle:
                 return SwitchOutcome(False, LifecycleError(
                     503, 'model_load_failed', f'Could not stop {old_engine}: {message}'))
             stop_deadline = time.monotonic() + self.config.stop_timeout_seconds
-            memory_error = await self._wait_memory(rule, stop_deadline)
+            stopped_error = await self._wait_engine_stopped(old_engine, stop_deadline)
+            if stopped_error is not None:
+                return SwitchOutcome(False, await self._rollback_old_engine(
+                    state, alias, stopped_error))
+            memory_deadline = time.monotonic() + max(1.0, self.config.stop_timeout_seconds)
+            memory_error = await self._wait_memory(rule, memory_deadline)
             if memory_error is not None:
-                return SwitchOutcome(False, memory_error)
+                return SwitchOutcome(False, await self._rollback_old_engine(
+                    state, alias, memory_error))
         else:
-            stop_deadline = time.monotonic() + min(self.config.stop_timeout_seconds, 10.0)
-            memory_error = await self._wait_memory(rule, stop_deadline)
+            memory_deadline = time.monotonic() + min(self.config.stop_timeout_seconds, 10.0)
+            memory_error = await self._wait_memory(rule, memory_deadline)
             if memory_error is not None:
                 return SwitchOutcome(False, memory_error)
 
@@ -600,7 +809,10 @@ class ModelLifecycle:
         self._publish_status()
         accepted = False
         last_message = 'engine start was refused.'
-        while time.monotonic() < stop_deadline:
+        start_budget = (self.config.start_retry_timeout_seconds or
+                        max(1.0, self.config.stop_timeout_seconds))
+        start_deadline = time.monotonic() + start_budget
+        while time.monotonic() < start_deadline:
             ok, message = await self._control(state.engine, 'start')
             if ok:
                 accepted = True
@@ -608,11 +820,15 @@ class ModelLifecycle:
             last_message = message
             await asyncio.sleep(0.5)
         if not accepted:
-            return SwitchOutcome(False, LifecycleError(
-                503, 'model_load_failed', f'Could not start {alias}: {last_message}'))
+            error = LifecycleError(
+                503, 'model_load_failed', f'Could not start {alias}: {last_message}')
+            if old_engine is not None:
+                error = await self._rollback_old_engine(state, alias, error)
+            return SwitchOutcome(False, error)
 
         state.phase = 'loading'
         self._phase = 'loading'
+        self._publish_status()
         load_deadline = time.monotonic() + load_timeout
         while time.monotonic() < load_deadline:
             if (alias in await self._current_models(state.engine) and
@@ -620,13 +836,17 @@ class ModelLifecycle:
                 return SwitchOutcome(True)
             await asyncio.sleep(0.5)
         try:
-            await asyncio.wait_for(self._control(state.engine, 'stop'), timeout=8)
+            cleanup_timeout = max(8.0, min(self.config.stop_timeout_seconds, 30.0))
+            await asyncio.wait_for(self._control(state.engine, 'stop'), timeout=cleanup_timeout)
         except Exception:
             logger.warning('Timed-out model engine could not be stopped')
-        return SwitchOutcome(False, LifecycleError(
+        error = LifecycleError(
             503, 'model_load_failed',
             f'Timed out after {int(round(load_timeout))} seconds loading {alias}.',
-        ))
+        )
+        if old_engine is not None:
+            error = await self._rollback_old_engine(state, alias, error)
+        return SwitchOutcome(False, error)
 
     async def _run_switch(self, state, alias):
         logger.info('Auto-loading %s on %s (current engine: %s)',
@@ -649,6 +869,7 @@ class ModelLifecycle:
             else:
                 self._phase = 'failed'
                 self._cooldown_until = time.monotonic() + self.config.failure_cooldown_seconds
+            self._epoch += 1
             self._switch = None
             if outcome.ok:
                 self._remember_success(alias, state.engine)
@@ -662,11 +883,11 @@ class ModelLifecycle:
 
     async def admit(self, alias, engine):
         """Route a request, waiting for a safe single-flight load if needed."""
-        start = time.monotonic()
         attempts = 0
-        while attempts < 3:
+        while attempts < 5:
             attempts += 1
             wait_state = None
+            epoch = None
             async with self._route_lock:
                 if self._switch is not None:
                     if self._switch.alias != alias:
@@ -682,37 +903,50 @@ class ModelLifecycle:
                             retry_after=10,
                         ))
                     self._switch.waiters += 1
+                    self._publish_status()
                     wait_state = self._switch
                 else:
-                    ready = await self._current_models(engine)
-                    if alias in ready:
-                        if not await self._health_ready(engine):
-                            return Admission(error=LifecycleError(
-                                503, 'model_loading',
-                                f'{alias} is still loading; retry shortly.', retry_after=10,
-                            ))
-                        observation = self.telemetry.begin(engine, alias) if self.telemetry is not None else None
+                    epoch = self._epoch
+
+            if wait_state is None:
+                # Probe outside the route lock so slow engines cannot serialize
+                # unrelated requests. The epoch check below handles races with
+                # a switch completing during the probe.
+                loaded = await self._probe_loaded_engines()
+                if loaded.get(engine) == alias:
+                    if not await self._health_ready(engine):
+                        return Admission(error=LifecycleError(
+                            503, 'model_loading',
+                            f'{alias} is still loading; retry shortly.', retry_after=10,
+                        ))
+                    async with self._route_lock:
+                        if self._switch is not None or self._epoch != epoch:
+                            continue
+                        observation = (self.telemetry.begin(engine, alias)
+                                       if self.telemetry is not None else None)
                         return Admission(observation=observation)
-                    loaded = await self._probe_loaded_engines()
-                    if len(loaded) > 1:
+                if len(loaded) > 1:
+                    return Admission(error=LifecycleError(
+                        503, 'model_busy',
+                        'More than one engine is loaded; stop one manually before switching.',
+                        retry_after=10,
+                    ))
+                old_engine = next(iter(loaded), None)
+                old_alias = loaded.get(old_engine) if old_engine else None
+                if old_engine is not None:
+                    busy, reason = await self._engine_busy(old_engine)
+                    if busy:
                         return Admission(error=LifecycleError(
                             503, 'model_busy',
-                            'More than one engine is loaded; stop one manually before switching.',
+                            f'{old_alias or old_engine} is busy ({reason}); {alias} cannot be loaded until it is idle.',
                             retry_after=10,
                         ))
-                    old_engine = next(iter(loaded), None)
-                    old_alias = loaded.get(old_engine) if old_engine else None
-                    if old_engine is not None:
-                        busy, reason = await self._engine_busy(old_engine)
-                        if busy:
-                            return Admission(error=LifecycleError(
-                                503, 'model_busy',
-                                f'{old_alias or old_engine} is busy ({reason}); {alias} cannot be loaded until it is idle.',
-                                retry_after=10,
-                            ))
-                    cooldown = self._cooldown_error()
-                    if cooldown is not None:
-                        return Admission(error=cooldown)
+                cooldown = self._cooldown_error(alias)
+                if cooldown is not None:
+                    return Admission(error=cooldown)
+                async with self._route_lock:
+                    if self._switch is not None or self._epoch != epoch:
+                        continue
                     state = SwitchState(
                         alias=alias, engine=engine, old_engine=old_engine, old_alias=old_alias,
                         started_monotonic=time.monotonic(), started_wall=time.time(),
@@ -724,9 +958,6 @@ class ModelLifecycle:
                     state.task = asyncio.create_task(self._run_switch(state, alias))
                     wait_state = state
 
-            if wait_state is None:
-                # The switch task is created but we still need to wait for readiness.
-                continue
             try:
                 outcome = await asyncio.wait_for(
                     asyncio.shield(wait_state.future), timeout=self.config.wait_timeout_seconds)
@@ -736,6 +967,7 @@ class ModelLifecycle:
             finally:
                 async with self._route_lock:
                     wait_state.waiters = max(0, wait_state.waiters - 1)
+                    self._publish_status()
             if not outcome.ok:
                 error = outcome.error or LifecycleError(503, 'model_load_failed', f'Loading {alias} failed.')
                 if error.retry_after is None:

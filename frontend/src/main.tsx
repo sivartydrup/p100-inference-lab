@@ -112,13 +112,32 @@ type RequestSnapshot = {
   recent?: InferenceRequest[];
 };
 
+type LifecycleSnapshot = {
+  enabled?: boolean;
+  phase?: string;
+  switching?: boolean;
+  target_model?: string | null;
+  target_engine?: string | null;
+  old_engine?: string | null;
+  waiters?: number;
+  started_at?: number | null;
+  elapsed_seconds?: number | null;
+  cooldown_seconds?: number;
+  last_error?: { code?: string; message?: string; target_model?: string; retry_after?: number } | null;
+};
+
 type EngineRow = Engine & {
   runtime?: { context?: number; total_slots?: number; n_batch?: number; n_ubatch?: number };
 };
 
 type Snapshot = {
   system: System;
-  engines: { items: EngineRow[]; controls_enabled: boolean; requests?: RequestSnapshot };
+  engines: {
+    items: EngineRow[];
+    controls_enabled: boolean;
+    requests?: RequestSnapshot;
+    lifecycle?: LifecycleSnapshot | null;
+  };
   models: Library;
 };
 
@@ -504,6 +523,21 @@ function App() {
         : "Live"
     : "Disconnected";
   const ageSeconds = receivedAt == null ? null : Math.max(0, Math.round((now - receivedAt) / 1000));
+  const lifecycle = data?.engines.lifecycle;
+  const switchingModel = Boolean(lifecycle?.switching);
+  const lifecycleFailed = !switchingModel && lifecycle?.phase === "failed" && lifecycle?.last_error;
+  const lifecyclePhase = lifecycle?.phase || "switching";
+  const lifecycleElapsed = lifecycle?.started_at
+    ? Math.max(0, Math.round(now / 1000 - lifecycle.started_at))
+    : null;
+  const lifecyclePhaseLabel =
+    lifecyclePhase === "loading" ? "Loading model" :
+      lifecyclePhase === "starting" ? "Starting engine" :
+        lifecyclePhase === "stopping" ? "Stopping previous engine" :
+          lifecyclePhase === "rollback" ? "Restoring previous engine" :
+            "Switching model";
+  const lifecycleSteps = ["stopping", "starting", "loading"] as const;
+  const lifecycleStepIndex = lifecycleSteps.indexOf(lifecyclePhase as typeof lifecycleSteps[number]);
 
   function disconnect() {
     setConnected(false);
@@ -582,6 +616,39 @@ function App() {
             {error || `No fresh sample received in ${STALE_AFTER_MS / 1000} seconds.`}{" "}
             {data && "Showing the last successful sample; data is stale."}
           </p>
+        )}
+        {switchingModel && lifecycle && (
+          <section className="lifecycle-banner" role="status" aria-live="polite">
+            <span className="lifecycle-spinner" aria-hidden="true" />
+            <div className="lifecycle-copy">
+              <span className="eyebrow">MODEL SWITCH · {lifecyclePhaseLabel.toUpperCase()}</span>
+              <h2>{lifecyclePhaseLabel}</h2>
+              <p className="muted">
+                {shortName(engineNames[lifecycle.target_engine || ""] || lifecycle.target_engine || "Target model", 34)}
+                {lifecycle.target_model && <> · <code>{shortName(lifecycle.target_model, 46)}</code></>}
+                {lifecycle.old_engine && <> · replacing {engineNames[lifecycle.old_engine] || lifecycle.old_engine}</>}
+                {lifecycleElapsed != null && <> · {lifecycleElapsed}s elapsed</>}
+                {lifecycle.waiters ? <> · {lifecycle.waiters} waiting</> : null}
+              </p>
+              <div className="lifecycle-steps" aria-label="Model switch progress">
+                {lifecycleSteps.map((step, index) => (
+                  <span key={step} className={
+                    step === lifecyclePhase ? "lifecycle-step lifecycle-step-current" :
+                      lifecycleStepIndex >= 0 && index < lifecycleStepIndex ? "lifecycle-step lifecycle-step-done" :
+                        "lifecycle-step"
+                  }>{step}</span>
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+        {lifecycleFailed && lifecycle && (
+          <section className="lifecycle-banner lifecycle-banner-error" role="alert">
+            <div className="lifecycle-copy">
+              <span className="eyebrow">MODEL SWITCH · FAILED</span>
+              <p>{lifecycle.last_error?.message || "The model switch failed."}</p>
+            </div>
+          </section>
         )}
         {!data ? (
           <p className="empty">Waiting for telemetry…</p>
@@ -830,6 +897,7 @@ function App() {
               controlsEnabled={data.engines.controls_enabled}
               token={token}
               stale={stale}
+              switching={switchingModel}
               library={data.models}
               refresh={() => setRefreshSequence((value) => value + 1)}
             />

@@ -11,8 +11,9 @@ export type Engine = {
 };
 type Action = 'start' | 'stop' | 'enable_boot' | 'disable_boot';
 
-export function EngineServices({ items, controlsEnabled, token, stale, refresh, library }: {
+export function EngineServices({ items, controlsEnabled, token, stale, refresh, library, switching = false }: {
   items: Engine[]; controlsEnabled: boolean; token: string; stale: boolean; refresh: () => void; library: Library;
+  switching?: boolean;
 }) {
   const [key, setKey] = useState('');
   const [unlocked, setUnlocked] = useState(false);
@@ -23,7 +24,7 @@ export function EngineServices({ items, controlsEnabled, token, stale, refresh, 
   const kmic = items.find(item => item.id === 'kmic');
   function permitted(engine: string) {
     return controlsEnabled && items.some(item => item.id === engine && item.controls_available === true) &&
-      unlocked && !stale && !busy;
+      unlocked && !stale && !busy && !switching;
   }
   function canStart(engine: Engine) {
     const peerBusy = items.some(item => item.id !== engine.id && ['active', 'activating', 'deactivating'].includes(item.state));
@@ -72,6 +73,7 @@ export function EngineServices({ items, controlsEnabled, token, stale, refresh, 
         <p className="muted">This separate token stays in memory and is checked when you submit an action.</p>
       </form> : <button className="secondary" disabled={busy} onClick={() => { setUnlocked(false); setKey(''); setPending(null); }}>Lock &amp; clear control token</button>}
     </div>}
+    {switching && <p className="muted" role="status">Model switch in progress — engine controls are temporarily disabled.</p>}
     {message && <p role="status">{message}</p>}
     {pending && <div className="empty" role="group" aria-label="Confirm engine action">
       <p>{descriptions[pending.action]}</p>

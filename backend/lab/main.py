@@ -231,6 +231,9 @@ def create_app(config=None):
     def control(engine: EngineId, request: Control,
                 x_lab_engine_token: str | None = Header(default=None)):
         authorize_engine(engine, x_lab_engine_token)
+        lifecycle = read_lifecycle_snapshot(os.getenv('LAB_INFERENCE_TELEMETRY_FILE'))
+        if isinstance(lifecycle, dict) and lifecycle.get('switching') is True:
+            raise HTTPException(409, 'A model switch is in progress. Wait for it to finish before changing engines.')
         if request.action not in {'start', 'stop'}:
             raise HTTPException(403, 'This engine supports start and stop')
         return mutate_engine(engine, request.action)
