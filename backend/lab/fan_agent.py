@@ -28,6 +28,8 @@ if os.name == 'posix':
 DEVICE = Path('/sys/devices/platform/it87.2624')
 MODES = {'full': 0, 'manual': 1, 'auto': 2}
 CHANNELS = ('fan1', 'fan2')
+RECOVERY_C = 71
+RECOVERY_SAMPLES = 3
 
 
 class Conflict(ValueError):
@@ -128,17 +130,66 @@ class Controller:
         self.custom = set()
         self.boot_pending = bool(self.curves)
         self.lower_after = dict.fromkeys(CHANNELS, 0.0)
+        self.settings = {}
+        self.recovery_samples = 0
 
     @property
     def version(self):
         return f'{self.epoch}:{self.revision}'
 
-    def guard(self):
+    def remember(self, readings):
+        self.settings = {
+            channel: ('custom' if channel in self.custom else reading['mode'], reading['pwm'])
+            for channel, reading in readings.items()
+        }
+
+    def fallback(self, error):
+        if self.fault is None:
+            print(f'Fan safety override: {error}', flush=True)
+            self.revision += 1
+        self.healthy = False
+        self.recovery_samples = 0
+        self.custom.clear()
+        self.fault = 'Full-speed safety override. Previous settings resume after healthy readings.'
+        self.hardware.full()
+
+    def recover(self, temperatures, readings, periodic):
+        if max(temperatures) > RECOVERY_C or any(row['rpm'] <= 0 for row in readings.values()):
+            self.recovery_samples = 0
+            return
+        if not periodic:
+            return
+        self.recovery_samples += 1
+        if self.recovery_samples < RECOVERY_SAMPLES:
+            return
+        for channel in CHANNELS:
+            default = 'custom' if self.boot_pending else MODES['full']
+            mode, duty = self.settings.get(channel, (default, 255))
+            if mode == 'custom':
+                self.start_custom(channel)
+                continue
+            self.hardware.write(channel, 'enable', mode)
+            if mode == MODES['manual']:
+                self.set_duty(channel, duty)
+            if self.hardware.read(channel, 'enable') != mode:
+                raise ValueError('Restored mode readback mismatch')
+        self.remember(self.hardware.snapshot())
+        self.boot_pending = False
+        self.recovery_samples = 0
+        self.stalls = dict.fromkeys(CHANNELS, 0)
+        self.healthy, self.fault = True, None
+        self.revision += 1
+        print('Fan safety override cleared; previous settings restored.', flush=True)
+
+    def guard(self, periodic=True):
         try:
-            if self.fault and not self.healthy:
+            if self.fault:
                 self.hardware.full()
             temperatures = self.temperatures()
             readings = self.hardware.snapshot()
+            if self.fault:
+                self.recover(temperatures, readings, periodic)
+                return
             for channel, reading in readings.items():
                 self.stalls[channel] = self.stalls[channel] + 1 if reading['mode'] == 1 and reading['pwm'] > 0 and reading['rpm'] == 0 else 0
                 if self.stalls[channel] >= 3:
@@ -151,13 +202,10 @@ class Controller:
                 for channel, temp in zip(CHANNELS, temperatures, strict=True):
                     if channel in self.custom:
                         self.follow_curve(channel, readings[channel], temp)
+            self.remember(readings)
             self.healthy = True
-        except Exception:
-            self.healthy = False
-            self.custom.clear()
-            self.fault = 'Full-speed fallback: GPU monitoring, temperature or fan feedback check failed.'
-            self.hardware.full()
-            self.revision += 1
+        except Exception as error:
+            self.fallback(error)
 
     def status(self):
         readings = self.hardware.snapshot()
@@ -218,7 +266,7 @@ class Controller:
                 raise ValueError('Unapproved mode')
             if 'pwm' in change and (type(change['pwm']) is not int or not 0 <= change['pwm'] <= 255):
                 raise ValueError('Output must be an integer from 0 to 255')
-            self.guard()
+            self.guard(periodic=False)
             if not self.healthy and change.get('mode') != 'full':
                 raise Conflict('Safety fallback active; refresh status')
             if 'pwm' in change and (channel in self.custom or self.hardware.read(channel, 'enable') != 1):
@@ -233,22 +281,26 @@ class Controller:
                                else self.hardware.read(channel, 'duty')) if change['mode'] == 'manual' else None
                     self.hardware.write(channel, 'enable', MODES[change['mode']])
                     if change['mode'] == 'manual':
-                        self.hardware.write(channel, 'duty', current)
+                        self.set_duty(channel, current)
                     if self.hardware.read(channel, 'enable') != MODES[change['mode']]:
                         raise ValueError('Mode readback mismatch')
                     self.custom.discard(channel)
                 else:
                     self.set_duty(channel, change['pwm'])
-            except Exception:
-                self.healthy = False
-                self.custom.clear()
-                self.fault = 'Full-speed fallback: fan write or readback failed.'
-                self.hardware.full()
-                self.revision += 1
+            except Exception as error:
+                self.fallback(error)
                 raise
             self.revision += 1
-            if self.healthy: self.fault = None
-            return self.status()
+            try:
+                status = self.status()
+                if self.healthy:
+                    self.remember(status['channels'])
+                else:
+                    self.settings[channel] = (MODES['full'], 255)
+                return status
+            except Exception as error:
+                self.fallback(error)
+                raise
         finally:
             self.lock.release()
 
