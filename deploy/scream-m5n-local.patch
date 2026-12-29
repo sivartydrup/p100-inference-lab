@@ -1,0 +1,472 @@
+diff --git a/engine-m5n/serve/m5n_server.py b/engine-m5n/serve/m5n_server.py
+index 1a8b895..2eb984e 100644
+--- a/engine-m5n/serve/m5n_server.py
++++ b/engine-m5n/serve/m5n_server.py
+@@ -200,17 +200,84 @@ def _pdeath():
+ 
+ 
+ class Tok:
++    # 27 Dec: a rendered prompt grows by appending turns, and every template turn ends with a special token ([/INST],
++    # [/TOOL_RESULTS], </s>...), which is a hard llama.cpp boundary: no BPE merge crosses it. A request that extends a cached
++    # prompt reuses its count and engine CSV and tokenizes only the appended suffix. A forked or edited prompt uses a bounded
++    # per-special-token piece cache, and any unusual text falls back to a raw full tokenize; all paths give the raw ids.
++    MAX_CACHE_CHARS = 1 << 20
++    MAX_PROMPT_ENTRIES = 4
++    MAX_PROMPT_IDS = 200000
++
+     def __init__(self):
+         self.lock = threading.Lock()
+         self.p = None
++        self.clk = threading.Lock()
++        self.piece_cache = {}
++        self.piece_chars = 0
++        self.prompts = []          # (text, n, csv, bos), least recently used first
++        self.prompt_ids_n = 0
++        self.specials = None
++        self.spec_re = None
++        self.bos_n = 0
++        self.bos_csv = b""
++        self.bos_text = None
++
++    def _cache_init(self):
++        if self.specials is not None:
++            return
++        ctrl = {i: t for i, t in enumerate(TOKS)
++                if TYPES[i] == 3 and len(t) >= 2 and all(32 <= ord(ch) < 127 for ch in t)}
++        vals = set(ctrl.values())
++        specials = {t for t in vals if t in TEMPLATE}
++        specials |= {t for t in ("</s>", "<s>", "<unk>", "<pad>", "[IMG]", "[IMG_BREAK]", "[IMG_END]") if t in vals}
++        specials = sorted(specials, key=len, reverse=True)
++        self.specials = tuple(specials)
++        self.spec_re = re.compile("(?=" + "|".join(re.escape(t) for t in specials) + ")") if specials else None
++        bn, bcsv = self._raw_csv("", True)
++        rn, _ = self._raw_csv("", False)
++        if bn and not rn:
++            self.bos_n, self.bos_csv = bn, bcsv
++            ids = [int(x) for x in bcsv.split(b",")] if bcsv else []
++            self.bos_text = TOKS[ids[0]] if len(ids) == 1 and 0 <= ids[0] < len(TOKS) else None
++
++    def _tail_special(self, text):
++        for t in self.specials:
++            if text.endswith(t):
++                return t
++        return None
++
++    def _boundary_ok(self, pre, suf):
++        # no special token may start before the cut and end after it (e.g. [IMG] + _BREAK] making [IMG_BREAK])
++        if not suf:
++            return True
++        span = max(len(t) for t in self.specials) - 1
++        if span <= 0:
++            return True
++        w = pre[-span:] + suf[:span]
++        cut = min(len(pre), span)
++        for t in self.specials:
++            j = w.find(t)
++            while j >= 0:
++                if j < cut < j + len(t):
++                    return False
++                j = w.find(t, j + 1)
++        return True
+ 
+-    def ids(self, text, bos):
+-        s = self.csv(text, bos)[1]
+-        return [int(x) for x in s.split(b",")] if s else []
+-
+-    def csv(self, text, bos):
+-        """The text's token ids as the engine's GEN line takes them: (how many, b"ID,ID,..."). 27 Dec: m5n_tok keeps the ids of the pieces it has
+-        seen, and nothing here goes over them one by one (a 25k prompt of a running conversation: 150-300 ms -> a few)."""
++    def _remember(self, text, n, csv, bos):
++        if self._tail_special(text) is None:
++            return
++        for i, e in enumerate(self.prompts):
++            if e[0] == text:
++                self.prompts.pop(i)
++                self.prompt_ids_n -= e[1]
++                break
++        self.prompts.append((text, n, csv, bos))
++        self.prompt_ids_n += n
++        while len(self.prompts) > 1 and (len(self.prompts) > self.MAX_PROMPT_ENTRIES or self.prompt_ids_n > self.MAX_PROMPT_IDS):
++            e = self.prompts.pop(0)
++            self.prompt_ids_n -= e[1]
++
++    def _raw_csv(self, text, bos):
+         b = text.encode("utf-8")
+         with self.lock:
+             if self.p is None or self.p.poll() is not None:
+@@ -234,6 +301,77 @@ class Tok:
+             raise RuntimeError("m5n_tok: " + b" ".join(ans[:8]).decode("utf-8", "replace"))
+         return len(ans) - 1, b",".join(ans[1:])   # (an m5n_tok built before 27 Dec)
+ 
++    def _pieces_csv(self, text, bos):
++        if not self.spec_re or (bos and self.bos_text and text.startswith(self.bos_text)):
++            return self._raw_csv(text, bos)
++        pieces = [x for x in self.spec_re.split(text) if x]
++        if not pieces or not pieces[0].startswith(self.specials):
++            return self._raw_csv(text, bos)
++        cache = self.piece_cache
++        n = self.bos_n if bos else 0
++        parts_csv = [self.bos_csv] if (bos and self.bos_csv) else []
++        for x in pieces:
++            e = cache.get(x)
++            if e is None:
++                q, qc = self._raw_csv(x, False)
++                if len(x) <= self.MAX_CACHE_CHARS // 2:
++                    cache[x] = (q, qc)
++                    self.piece_chars += len(x)
++            else:
++                q, qc = e
++            n += q
++            if qc:
++                parts_csv.append(qc)
++        while self.piece_chars > self.MAX_CACHE_CHARS and cache:
++            x, _ = next(iter(cache.items()))
++            self.piece_chars -= len(x)
++            del cache[x]
++        return n, b",".join(parts_csv)
++
++    def ids(self, text, bos):
++        s = self.csv(text, bos)[1]
++        return [int(x) for x in s.split(b",")] if s else []
++
++    def csv(self, text, bos):
++        """The text's token ids as the engine's GEN line takes them: (how many, b"ID,ID,..."). 27 Dec: m5n_tok keeps the ids of the pieces it has
++        seen, and nothing here goes over them one by one (a 25k prompt of a running conversation: 150-300 ms -> a few). The server keeps
++        the last few full prompts and their CSV too: a request that extends one tokenizes only its new suffix; a forked or edited prompt
++        uses a bounded per-special-token piece cache, and any unusual text falls back to a raw full tokenize."""
++        bos = bool(bos)
++        if not text:
++            return self._raw_csv(text, bos)
++        with self.clk:
++            self._cache_init()
++            if bos and self.bos_text and text.startswith(self.bos_text):
++                return self._raw_csv(text, bos)
++            prompts = self.prompts
++            for i in range(len(prompts) - 1, -1, -1):
++                e = prompts[i]
++                if e[3] != bos:
++                    continue
++                et = e[0]
++                if text == et:
++                    prompts.append(prompts.pop(i))
++                    return e[1], e[2]
++                if len(text) <= len(et) or not text.startswith(et):
++                    continue
++                suffix = text[len(et):]
++                if self._tail_special(et) is None or not self._boundary_ok(et, suffix):
++                    continue
++                sn, scsv = self._raw_csv(suffix, False)
++                n = e[1] + sn
++                csv = (e[2] + b"," + scsv) if e[2] and sn and scsv else (scsv if sn else e[2])
++                prompts.append(prompts.pop(i))
++                self._remember(text, n, csv, bos)
++                return n, csv
++            if not prompts and not self.piece_cache:
++                n, csv = self._raw_csv(text, bos)
++            else:
++                n, csv = self._pieces_csv(text, bos)
++            if bos:
++                self._remember(text, n, csv, bos)
++            return n, csv
++
+ 
+ TOK = Tok()
+ 
+diff --git a/engine-m5n/serve/run_server.sh b/engine-m5n/serve/run_server.sh
+index b82b519..6ff408d 100755
+--- a/engine-m5n/serve/run_server.sh
++++ b/engine-m5n/serve/run_server.sh
+@@ -10,7 +10,11 @@ D=$(cd "$(dirname "$0")/.." && pwd)
+ export M5N_CHUNK="${M5N_CHUNK:-4096}"
+ export M5N_READ_POWER="${M5N_READ_POWER-}"
+ # the MTP head's drafts, offered only when it is sure enough: the same answers, new code ~25 % faster (0: without it, 1.7 GB less RAM)
+-export M5N_MTP="${M5N_MTP:-1}"
++# (upstream defaults this on since 27 Dec; the lab's Unsloth upload has no MTP tensors, so keep it off)
++export M5N_MTP="${M5N_MTP:-0}"
++# 27 Dec short-turn read (upstream default 7) leaves the next long request's decode ~12 % slower after a short turn
++# (measured 29 Dec: edit_whole_file 190.6 -> 214.3 tok/s with M5N_SHORT=0; short_code 116.9 -> 120.1 tok/s); keep off
++export M5N_SHORT="${M5N_SHORT:-0}"
+ # ... picked from the 65,536 most common tokens: a draft costs half as much (0: from the whole vocabulary; your own list: tools/mtp_tokens.py)
+ export M5N_MTP_TOKENS="${M5N_MTP_TOKENS-$D/serve/mtp_tokens.bin}"
+ # drafts from the conversation itself, checked in windows: the same answers, faster where a reply repeats the conversation (0: none)
+diff --git a/engine-m5n/src/m5n.cu b/engine-m5n/src/m5n.cu
+index e1ba87f..f503a15 100644
+--- a/engine-m5n/src/m5n.cu
++++ b/engine-m5n/src/m5n.cu
+@@ -36,6 +36,7 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <chrono>
++#include <cmath>
+ #include <cctype>
+ #include <condition_variable>
+ #include <cstdio>
+@@ -560,11 +561,117 @@ static Mat16 up16(Card& K, const std::vector<uint16_t>& h, int rows, int cols) {
+ // 21 Dec: a dense matrix stacked by rows from parts of GGUF tensors (rows [r0, r0 + nr), columns [c0, c0 + nc) of each). All parts
+ // Q8_0 (the re-upload): kept Q8_0 on the card as stored (q + s, k_mv3q's layout; ~half the bytes of BF16, the weights exact);
+ // otherwise BF16 (the 5b23cec upload as is; M5N_Q8=0: Q8_0 rounded to BF16, #76's first way)
++// M5N_Q8_W (opt-in, default off): BF16 dense parts are quantized on the host to Q8_0 (the layout and the rounding of llama.cpp's
++// Q8_0 quantization, ggml-quants.c quantize_row_q8_0_ref) and loaded into m.q / m.s, no m.d, so every dense product (token path
++// k_mv3q / k_mvTs, windows k_mvTq, chunks k_q8_*) takes the existing Q8_0 path: ~half the dense bytes and VRAM of BF16.
+ struct Part {
+     const GTensor* t;
+     int64_t r0, nr, c0, nc;
+ };
+-static bool g_q8 = true;
++static bool g_q8 = true, g_q8w = false;
++static uint32_t f32_bits_host(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
++static float bits_f32_host(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }
++// ggml_compute_fp32_to_fp16 (ggml-impl.h): f32 -> f16, round to nearest even, ggml's NaN/Inf handling
++static uint16_t f2h_rne_ggml(float f) {
++    const float scale_to_inf = 0x1.0p+112f, scale_to_zero = 0x1.0p-110f;
++    float base = (std::fabs(f) * scale_to_inf) * scale_to_zero;
++    const uint32_t w = f32_bits_host(f), shl1_w = w + w, sign = w & 0x80000000u;
++    uint32_t bias = shl1_w & 0xFF000000u;
++    if (bias < 0x71000000u) bias = 0x71000000u;
++    base = bits_f32_host((bias >> 1) + 0x07800000u) + base;
++    const uint32_t b = f32_bits_host(base), exp_bits = (b >> 13) & 0x00007C00u, mantissa_bits = b & 0x00000FFFu;
++    const uint32_t nonsign = exp_bits + mantissa_bits;
++    return (uint16_t) ((sign >> 16) | (shl1_w > 0xFF000000u ? 0x7E00u : nonsign));
++}
++// roundf over the finite range here (|x| <= 128): nearest, ties away from zero, exact (no double rounding)
++static inline int round_away_host(float x) {
++    const float a = std::fabs(x);
++    const int t = (int) a;
++    const int r = t + ((a - (float) t) >= 0.5f ? 1 : 0);
++    return x < 0.f ? -r : r;
++}
++// one BF16 row (nc values, nc % 32 == 0) -> Q8_0 blocks: llama.cpp's quantize_row_q8_0_ref
++static void quant_row_q8_0_bf16(const uint16_t* __restrict__ src, int64_t nc, int8_t* __restrict__ qd, uint16_t* __restrict__ sd) {
++    const int64_t nb = nc >> 5;
++    for (int64_t b = 0; b < nb; ++b) {
++        const uint16_t* x = src + (b << 5);
++        float v[32], amax = 0.f;
++        for (int j = 0; j < 32; ++j) {
++            const float f = bf2f_host(x[j]);
++            v[j] = f;
++            const float a = std::fabs(f);
++            if (a > amax) amax = a;
++        }
++        const float d = amax / 127.f;
++        const float id = d ? 1.f / d : 0.f;
++        sd[b] = f2h_rne_ggml(d);
++        // f32 subnormal scale: 1/d overflows to Inf; llama.cpp's x86 ref then stores 0 for every q (checked against quantize_row_q8_0_ref)
++        const bool sub = d > 0.f && (f32_bits_host(d) & 0x7f800000u) == 0;
++        int8_t* q = qd + (b << 5);
++        for (int j = 0; j < 32; ++j) {
++            int qi = sub ? 0 : round_away_host(v[j] * id);
++            if (qi > 127) qi = 127;
++            else if (qi < -127) qi = -127;
++            q[j] = (int8_t) qi;
++        }
++    }
++}
++// a small fork-join CPU thread pool for the load-time quantization (one per loader thread; each row independent, so deterministic)
++struct RowPool {
++    std::vector<std::thread> th;
++    std::mutex mu;
++    std::condition_variable cv, done;
++    const std::function<void(int64_t, int64_t)>* fn = nullptr;
++    int64_t n = 0;
++    unsigned gen = 0, finished = 0;
++    bool quit = false;
++    explicit RowPool(int nt) {
++        for (int t = 1; t < nt; ++t)
++            th.emplace_back([this, t, nt] {
++                unsigned g = 0;
++                for (;;) {
++                    const std::function<void(int64_t, int64_t)>* f;
++                    int64_t nn;
++                    {
++                        std::unique_lock<std::mutex> l(mu);
++                        cv.wait(l, [&] { return quit || gen != g; });
++                        if (quit) return;
++                        g = gen, f = fn, nn = n;
++                    }
++                    const int64_t a = nn * t / nt, b = nn * (t + 1) / nt;
++                    if (a < b) (*f)(a, b);
++                    {
++                        std::lock_guard<std::mutex> l(mu);
++                        if (++finished == (unsigned) (nt - 1)) done.notify_one();
++                    }
++                }
++            });
++    }
++    ~RowPool() {
++        { std::lock_guard<std::mutex> l(mu); quit = true; }
++        cv.notify_all();
++        for (auto& x : th) x.join();
++    }
++    void run(int64_t rows, const std::function<void(int64_t, int64_t)>& f) {
++        if (th.empty() || rows < 64) { f(0, rows); return; }
++        const int nt = (int) th.size() + 1;
++        {
++            std::lock_guard<std::mutex> l(mu);
++            fn = &f, n = rows, finished = 0, ++gen;
++        }
++        cv.notify_all();
++        f(0, rows / nt);
++        {
++            std::unique_lock<std::mutex> l(mu);
++            done.wait(l, [&] { return finished == (unsigned) (nt - 1); });
++        }
++    }
++};
++static void parallel_rows(int64_t rows, const std::function<void(int64_t, int64_t)>& f) {
++    const int hc = (int) std::thread::hardware_concurrency();
++    static thread_local RowPool pool(std::max(1, std::min(16, hc / 2)));
++    pool.run(rows, f);
++}
+ static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
+     bool q8 = g_q8;
+     int64_t rows = 0;
+@@ -574,6 +681,39 @@ static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
+         q8 = q8 && p.t->type == q4e::G_Q8_0 && p.c0 % 32 == 0 && p.nc % 32 == 0;
+         rows += p.nr;
+     }
++    if (!q8 && g_q8w && cols % 32 == 0) {   // M5N_Q8_W: BF16 dense parts -> Q8_0 on the card
++        bool bf = true;
++        for (const Part& p : ps) bf = bf && p.t->type == q4e::G_BF16 && p.c0 % 32 == 0 && p.nc % 32 == 0;
++        if (bf) {
++            static std::atomic<bool> said{false};
++            if (!said.exchange(true))
++                std::fprintf(stderr, "m5n: M5N_Q8_W=1: dense BF16 weights quantized to Q8_0 at load (llama.cpp's Q8_0 rounding)\n");
++            const int64_t nb = cols / 32;
++            std::vector<int8_t> q((size_t) rows * cols);
++            std::vector<uint16_t> s((size_t) rows * nb);
++            int64_t r = 0;
++            for (const Part& p : ps) {
++                const uint16_t* const src = (const uint16_t*) p.t->data;
++                const int64_t tcols = p.t->ne[0], pr0 = p.r0, nr = p.nr, c0 = p.c0, nc = p.nc, rbase = r;
++                parallel_rows(nr, [&](int64_t i0, int64_t i1) {
++                    for (int64_t i = i0; i < i1; ++i)
++                        quant_row_q8_0_bf16(src + (size_t) (pr0 + i) * tcols + c0, nc, q.data() + (size_t) (rbase + i) * cols,
++                                            s.data() + (size_t) (rbase + i) * nb);
++                });
++                r += nr;
++            }
++            Mat16 m;
++            m.rows = (int) rows;
++            m.cols = (int) cols;
++            m.fine = true;
++            for (const uint16_t v : s) m.fine = m.fine && (v & 0x7fffu) < 0x1C00u;
++            m.q = (int8_t*) dalloc(K, q.size());
++            m.s = (uint16_t*) dalloc(K, s.size() * 2);
++            CK(cudaMemcpy(m.q, q.data(), q.size(), cudaMemcpyHostToDevice));
++            CK(cudaMemcpy(m.s, s.data(), s.size() * 2, cudaMemcpyHostToDevice));
++            return m;
++        }
++    }
+     if (!q8) {
+         std::vector<uint16_t> m;
+         m.reserve((size_t) rows * cols);
+@@ -1129,6 +1269,13 @@ struct Engine {
+         const size_t sh = (size_t) 4 * T * m.cols;
+         if (!mvs || sh > 49152) return false;
+         auto g = [&](int r, int b) { return (m.rows + b / 32 * r - 1) / (b / 32 * r); };
++        // P100Arch: a block whose rows are all in bounds takes k_mvTs' FULL path (no bounds predicates / zero fills in the loop)
++        auto full = [&](int r, int b) { return (m.rows % (b / 32 * r)) == 0; };
++#define M5N_MVTS(TT, RR, BB)                                                                                            \
++        do {                                                                                                            \
++            if (full(RR, BB)) k_mvTs<TT, RR, true><<<g(RR, BB), BB, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc); \
++            else k_mvTs<TT, RR, false><<<g(RR, BB), BB, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc); \
++        } while (0)
+         if (mvs == 6 && (T == 1 ? m.rows > 16384 || m.rows == GROWS_C || m.rows == FDC || (m.rows == FSC && m.cols == N) || (m.rows == N && m.cols == GZ_C)
+                                 : m.rows >= 2048 && m.cols <= N)) {
+             if (m.rows > 32768) k_mvTg<T, 1><<<112, 512, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);   // (the head: 1298 / 1416 / 1294 -> 1062 / 1108 / 1192 us)
+@@ -1138,15 +1285,16 @@ struct Engine {
+             const int r = m.rows, cl = m.cols;
+             if (T == 1) {
+                 if (r > 32768 || cl < 2048 || (r > 4096 && r < 8192)) return false;
+-                if (cl == N) k_mvTs<T, 1><<<g(1, 512), 512, sh, s>>>(m.q, m.s, cl, r, x, ldx, y, ldy, act, acc);
+-                else k_mvTs<T, 2><<<g(2, 512), 512, sh, s>>>(m.q, m.s, cl, r, x, ldx, y, ldy, act, acc);
+-            } else if (r < 1024) k_mvTs<T, 1><<<g(1, 512), 512, sh, s>>>(m.q, m.s, cl, r, x, ldx, y, ldy, act, acc);
+-            else if (T == 2 && r > 32768) k_mvTs<T, 4><<<g(4, 256), 256, sh, s>>>(m.q, m.s, cl, r, x, ldx, y, ldy, act, acc);
+-            else k_mvTs<T, 4><<<g(4, 512), 512, sh, s>>>(m.q, m.s, cl, r, x, ldx, y, ldy, act, acc);
+-        } else if (mvs == 2) k_mvTs<T, 4><<<g(4, 512), 512, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);
+-        else if (mvs == 3) k_mvTs<T, 8><<<g(8, 256), 256, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);
+-        else if (mvs == 4) k_mvTs<T, 2><<<g(2, 512), 512, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);
+-        else k_mvTs<T, 4><<<g(4, 256), 256, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);
++                if (cl == N) M5N_MVTS(T, 1, 512);
++                else M5N_MVTS(T, 2, 512);
++            } else if (r < 1024) M5N_MVTS(T, 1, 512);
++            else if (T == 2 && r > 32768) M5N_MVTS(T, 4, 256);
++            else M5N_MVTS(T, 4, 512);
++        } else if (mvs == 2) M5N_MVTS(T, 4, 512);
++        else if (mvs == 3) M5N_MVTS(T, 8, 256);
++        else if (mvs == 4) M5N_MVTS(T, 2, 512);
++        else M5N_MVTS(T, 4, 256);
++#undef M5N_MVTS
+         return true;
+     }
+     void mvq(Card& K, const Mat16& m, const float* x, float* y, int act, int acc, cudaStream_t s) {
+@@ -4755,6 +4903,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
+     M.ctx = ctx;
+     M.kvgrow = slots <= 0 && !(env("M5N_KVGROW") && atoi(env("M5N_KVGROW")) == 0);
+     if (const char* v = env("M5N_Q8")) g_q8 = atoi(v) != 0;
++    g_q8w = false;   // M5N_Q8_W: opt-in BF16 dense -> Q8_0 at load (needs M5N_Q8 != 0)
++    if (g_q8)
++        if (const char* v = env("M5N_Q8_W")) g_q8w = atoi(v) != 0;
+     // #76: the re-upload has 40 blocks and no nextn_predict_layers; its MTP layer (blk.40.*) comes from mtp-*.gguf through
+     // Q4E_EXTRA_GGUF (set beside the model by main() when the file is there)
+     const int nextn = M.g.has("nemochonk.nextn_predict_layers") ? (int) M.g.i("nemochonk.nextn_predict_layers") : 0;
+diff --git a/engine-m5n/src/m5n_kern.cuh b/engine-m5n/src/m5n_kern.cuh
+index 31d5cca..d1cc7c3 100644
+--- a/engine-m5n/src/m5n_kern.cuh
++++ b/engine-m5n/src/m5n_kern.cuh
+@@ -1098,7 +1098,7 @@ __global__ void __launch_bounds__(256) k_mv3(const uint16_t* __restrict__ W, int
+         const float4 xa = __ldg(x4 + 2 * c), xb = __ldg(x4 + 2 * c + 1);
+         uint4 q[RPW];
+ #pragma unroll
+-        for (int r = 0; r < RPW; ++r) q[r] = r0 + r < nrows ? __ldg(w + (size_t) r * nc8 + c) : make_uint4(0, 0, 0, 0);
++        for (int r = 0; r < RPW; ++r) q[r] = r0 + r < nrows ? __ldcs(w + (size_t) r * nc8 + c) : make_uint4(0, 0, 0, 0);
+ #pragma unroll
+         for (int r = 0; r < RPW; ++r) {
+             float t = s[r];
+diff --git a/engine-m5n/src/m5n_win.cuh b/engine-m5n/src/m5n_win.cuh
+index 3944f21..db9f2b3 100644
+--- a/engine-m5n/src/m5n_win.cuh
++++ b/engine-m5n/src/m5n_win.cuh
+@@ -48,7 +48,7 @@ __global__ void __launch_bounds__(256) k_mvT(const uint16_t* __restrict__ W, int
+         }
+ #pragma unroll
+         for (int r = 0; r < RPW; ++r) {
+-            const uint4 q = r0 + r < nrows ? __ldg(w + (size_t) r * nc8 + c) : make_uint4(0, 0, 0, 0);
++            const uint4 q = r0 + r < nrows ? __ldcs(w + (size_t) r * nc8 + c) : make_uint4(0, 0, 0, 0);
+             const float w0 = __uint_as_float(q.x << 16), w1 = __uint_as_float(q.x & 0xffff0000u), w2 = __uint_as_float(q.y << 16),
+                         w3 = __uint_as_float(q.y & 0xffff0000u), w4 = __uint_as_float(q.z << 16), w5 = __uint_as_float(q.z & 0xffff0000u),
+                         w6 = __uint_as_float(q.w << 16), w7 = __uint_as_float(q.w & 0xffff0000u);
+@@ -302,7 +302,11 @@ __global__ void k_cnt_inc(unsigned* cnt) { cnt[0] += 1; }
+ // 21 Dec (night): k_mv3q / k_mvTq with the block's x staged in shared memory once (T vectors, a lane's 16 columns as four float4 a
+ // row of nc16: consecutive lanes read consecutive float4, no bank conflicts), so the L1 / texture path carries only weights. The
+ // same order (a lane's chunks of 16 columns, fmaf in column order, warp_sum's tree): the same bits. Shared: 4 T ncols bytes
+-template <int T, int RPW>
++// FULL (P100Arch): every row of the block is in bounds (all shapes whose row count is a multiple of the block's rows; the
++// tail keeps FULL=false): the inner loop loads its weights and scales unconditionally, without the per-chunk bounds
++// predicates, pointer selects and zero fills of the predicated path (4 rows x 4 MOVs a chunk in the SASS). Same rows, same
++// q8w arithmetic, same sum order: the same bits.
++template <int T, int RPW, bool FULL = false>
+ __global__ void k_mvTs(const int8_t* __restrict__ Q, const uint16_t* __restrict__ S, int ncols, int nrows, const float* __restrict__ x,
+                        int ldx, float* __restrict__ y, int ldy, int act, int acc) {
+     extern __shared__ float xs[];
+@@ -326,10 +330,16 @@ __global__ void k_mvTs(const int8_t* __restrict__ Q, const uint16_t* __restrict_
+         float e[RPW], f[RPW];
+ #pragma unroll
+         for (int r = 0; r < RPW; ++r) {
+-            const bool in = r0 + r < nrows;
+-            q[r] = in ? __ldg(w + (size_t) r * nc16 + c) : make_uint4(0u, 0u, 0u, 0u);
+-            const float d = in ? h16f(sc + (size_t) r * nb + (c >> 1)) : 0.f;
+-            e[r] = d * 0.00390625f, f[r] = d * -32896.f;
++            if (FULL) {
++                q[r] = __ldg(w + (size_t) r * nc16 + c);
++                const float d = h16f(sc + (size_t) r * nb + (c >> 1));
++                e[r] = d * 0.00390625f, f[r] = d * -32896.f;
++            } else {
++                const bool in = r0 + r < nrows;
++                q[r] = in ? __ldg(w + (size_t) r * nc16 + c) : make_uint4(0u, 0u, 0u, 0u);
++                const float d = in ? h16f(sc + (size_t) r * nb + (c >> 1)) : 0.f;
++                e[r] = d * 0.00390625f, f[r] = d * -32896.f;
++            }
+         }
+ #pragma unroll
+         for (int i = 0; i < 4; ++i) {

@@ -35,7 +35,7 @@ The longer first-event timeout accommodates fresh 256K prompts.
 | Scream P100 | Flash-Next GSQ-RCO IQ3_S, 256K, exact routing, MTP and prompt lookup | `scream-flash-next-iq3-s` |
 | Scream P100 512K | Same Flash-Next IQ3_S weights, 524,288-token YaRN profile | `scream-flash-next-iq3-s-512k` |
 | Scream Q4E 768K | Qwen4 35B A3B UD-Q4_K_XL, 786,432 tokens, embedded MTP and images | `scream-q4e-qwen4-35b-a3b-768k` |
-| Scream M5N 256K | Mistral 5 Nano 95B A7B Unsloth UD-Q8_K_XL, 262,144 tokens, images | `scream-m5n-nemochonk-nano-95b-a7b-256k` |
+| Scream M5N 1M | Mistral 5 Nano 95B A7B Unsloth UD-Q8_K_XL, 1,048,576 tokens, images | `scream-m5n-nemochonk-nano-95b-a7b-1m` |
 | Scream MG 1M | Muse Glimmer 1.5 30B Q4_K, 1,048,576 tokens, reasoning and images (CPU-encoded) | `scream-mg-muse-glimmer-1.5-30b-1m` |
 | Scream DS4.1 512K | DeepSeek V4.1 Flash 1214 GSQ-RCO IQ1_M + Engram, 524,288 tokens, reasoning, text only | `scream-ds41-deepseek-v4.1-flash-512k` |
 | Inkling 2 Mini | NVFP4-Q8_0, 256K FP16 KV, DSpark and inline images | `inkling2-mini` |

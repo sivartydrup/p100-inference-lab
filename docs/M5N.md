@@ -1,26 +1,32 @@
 # Mistral 5 Nano on Scream M5N
 
-**Mistral 5 Nano 95B A7B 256K (Scream M5N)** is a fixed profile for the
+**Mistral 5 Nano 95B A7B 1M (Scream M5N)** is a fixed profile for the
 upstream `engine-m5n`, written for two Tesla P100 16 GB cards. Its engine ID
 is `scream-m5n`, its user unit is `p100-lab-scream-m5n.service`, it listens on
 loopback port 8093, and its gateway model ID is
-`scream-m5n-nemochonk-nano-95b-a7b-256k`.
+`scream-m5n-nemochonk-nano-95b-a7b-1m`. The data directory and staged profile
+filename retain their legacy `256k` names; the configured context is
+1,048,576 tokens.
 
 The profile uses Unsloth's `UD-Q8_K_XL` GGUF of
 `NemoChonk-Nano-95B-A7B-Preview` and Unsloth's `mmproj-F16.gguf` projector.
 Despite the name, the shards contain MXFP4 routed experts and BF16 dense
 matrices with F32 small tensors; that is the layout `engine-m5n` loads. The
-main file has no MTP block, so the engine runs with MTP off. The host profile
-keeps a 262,144-token context; upstream main supports up to 1,048,576 tokens
-(see [Context limit](#context-limit-and-memory-tradeoff)). On upstream main
-the cards encode pictures by default; `--vis-on cpu` keeps the CPU `m5n_vis`
-path.
+main file has no MTP block (no `mtp`/`nextn` tensors in its GGUF), so the
+engine runs with MTP off; the lab patch pins `M5N_MTP=0` in `run_server.sh`
+and the unit example now that upstream defaults it on. It also pins
+`M5N_SHORT=0`; see the upgrade measurements below for why. The host profile
+uses the full 1,048,576-token
+context; see
+[Context limit](#context-limit-and-memory-tradeoff) for the memory tradeoff.
+On upstream main the cards encode pictures by default; `--vis-on cpu` keeps
+the CPU `m5n_vis` path.
 
 ## Host layout
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-m5n` at `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d` |
+| Pinned upstream checkout | `~/inference/scream-m5n` at `5d92a63336242bdd98d2914f59cfeef54f727c50` |
 | Engine binary | `~/inference/scream-m5n/engine-m5n/m5n` |
 | Tokenizer and picture encoder | `~/inference/scream-m5n/engine-m5n/serve/m5n_tok`, `m5n_vis` |
 | llama.cpp helper build | `~/inference/scream-m5n/llama.cpp` at `b8cf501a3b19f7c474770e1af8dc87d58af4f9de` |
@@ -34,13 +40,26 @@ the engine is ready. Upstream main already treats a missing
 `nemochonk.nextn_predict_layers` metadata key as zero, so the patch no longer
 changes the loader.
 
+`deploy/scream-m5n-local.patch` keeps this lab's engine work on top of the
+pinned upstream tree: the server's prefix prompt/CSV token cache (including
+the bounded per-special-token piece cache for forked or edited prompts), the
+opt-in BF16-to-Q8_0 dense load (`M5N_Q8_W=1`), the `k_mvTs` all-rows-in-bounds
+kernel path, and `__ldcs` streaming weight loads. It also keeps
+`run_server.sh`'s `M5N_MTP` default at 0 (upstream turned it on) because this
+upload has no MTP tensors, and sets `M5N_SHORT=0` because upstream's 27
+December short-turn reader leaves the following long request's decode
+measurably slower on this upload. The unit enables `M5N_Q8_W=1`; because the
+Unsloth upload has BF16 dense matrices, this is where much of the writing
+speed comes from. The unit example also pins `M5N_MTP=0` and `M5N_SHORT=0`.
+
 ## Prepare and deploy
 
 ```bash
 git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-m5n
-git -C ~/inference/scream-m5n checkout --detach dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
+git -C ~/inference/scream-m5n checkout --detach 5d92a63336242bdd98d2914f59cfeef54f727c50
 mkdir -p ~/inference/scream-m5n-lab-install
 cp deploy/prepare-m5n.sh deploy/scream-m5n-unsloth.patch \
+   deploy/scream-m5n-local.patch \
    deploy/p100-lab-scream-m5n.service.example \
    deploy/install-m5n-host.py deploy/engine-agent/m5n-256k.profile.json \
    ~/inference/scream-m5n-lab-install/
@@ -49,12 +68,31 @@ cp ~/inference/scream-m5n-lab-install/p100-lab-scream-m5n.service.example \
    ~/.config/systemd/user/p100-lab-scream-m5n.service
 ```
 
-Preparation builds `engine-m5n`, pins and builds llama.cpp for the CPU
-tokenizer/vision helpers, downloads and verifies the unsloth shards and
-projector, creates a private key and writes `profile.json`. It needs CUDA 12.8,
-g++-13, CMake, `ffmpeg`/`ffprobe` in `PATH` (for WebP pictures; PNG/JPEG
-decode without it), about 60 GB of free disk for the model files and 64 GB of
-RAM while the engine is loaded.
+Preparation applies both patches, builds `engine-m5n`, pins and builds
+llama.cpp for the CPU tokenizer/vision helpers (the 27 December `m5n_tok`
+uses `std::thread`, so its compile line adds `-pthread`), downloads and
+verifies the unsloth shards and projector, creates a private key and writes
+`profile.json`. It needs CUDA 12.8, g++-13, CMake, `ffmpeg`/`ffprobe` in
+`PATH` (for WebP pictures; PNG/JPEG decode without it), about 60 GB of free
+disk for the model files and 64 GB of RAM while the engine is loaded.
+`prepare-m5n.sh` records the checkout commit and patch digest in
+`~/.m5n-build-id` inside the checkout and rebuilds `m5n` when they change.
+
+To move an existing 1M installation to a newer pinned upstream revision, back
+up the checkout's local changes and unit, stage the updated
+`prepare-m5n.sh`, both patches and the unit example as above, then:
+
+```bash
+git -C ~/inference/scream-m5n fetch origin 5d92a63336242bdd98d2914f59cfeef54f727c50
+git -C ~/inference/scream-m5n checkout --detach 5d92a63336242bdd98d2914f59cfeef54f727c50
+bash ~/inference/scream-m5n-lab-install/prepare-m5n.sh
+```
+
+`prepare-m5n.sh` re-applies both patches, sees the changed build id in
+`~/.m5n-build-id`, rebuilds `m5n`, and recompiles `m5n_tok` with `-pthread`
+(for the 27 December tokenizer cache). If the unit file changes, install the
+new unit and run `deploy/update-m5n-metadata.py` as root so the sealed agent
+re-pins the new unit digest before restarting the engine.
 
 Stage the administrator installer after preparation, then run it as root:
 
@@ -76,18 +114,58 @@ leaves the engine state untouched. It is safe to run while the engine is
 already running.
 
 Use **Engine services** to start the engine (wait for **Ready**), then select
-**Mistral 5 Nano 95B A7B 256K (Scream M5N)** in **Model library** and use the
+**Mistral 5 Nano 95B A7B 1M (Scream M5N)** in **Model library** and use the
 gateway model ID above. Only one GPU engine runs at a time.
+
+## Updating metadata on an existing installation
+
+The one-time installer refuses an existing `scream-m5n` entry. On
+installations that still use the legacy gateway model ID, run
+[Renaming the legacy gateway model ID](#renaming-the-legacy-gateway-model-id)
+first. To refresh the dashboard static label and the sealed host-agent
+`model_label`, `serving_profile` and pinned unit digest after a profile or
+unit change, stage and run the metadata updater as root:
+
+```bash
+scp deploy/update-m5n-metadata.py \
+   ~/inference/m5n-metadata-update/update-m5n-metadata.py
+sudo python3 /home/trav/inference/m5n-metadata-update/update-m5n-metadata.py
+```
+
+It validates the trav-owned profile and unit, re-pins any managed unit file
+whose digest drifted since the agent last started (reporting each name),
+builds a static-label-only dashboard image, restarts only the engine agent and
+dashboard container, and leaves the M5N engine, gateway and other engines
+running. It writes backups and a `result.json` under `/opt/p100-lab-m5n1m-*`
+and restores the prior configuration on failure.
+
+## Renaming the legacy gateway model ID
+
+Installations created before the 1M rename use the legacy gateway model ID
+`scream-m5n-nemochonk-nano-95b-a7b-256k`. To rename it to
+`scream-m5n-nemochonk-nano-95b-a7b-1m` in the engine profile, user unit,
+sealed host agent and gateway, stage and run the alias updater as root:
+
+```bash
+scp deploy/update-m5n-alias.py \
+   ~/inference/m5n-alias-update/update-m5n-alias.py
+sudo python3 /home/trav/inference/m5n-alias-update/update-m5n-alias.py
+```
+
+It validates the existing 1M profile, unit, agent entry and gateway route,
+writes backups and `result.json` under `/opt/p100-lab-m5n-alias-*`, restarts
+the M5N engine, engine agent and gateway, verifies the new ID at the upstream,
+gateway and dashboard, and restores the prior configuration on failure.
+Clients that pin the legacy model ID must be updated to the new ID.
 
 ## Context limit and memory tradeoff
 
-The 20 December measurements that chose the host's 256K profile were made
-before the 24 December engine update. The current engine (`M5N_KVGROW`,
-`M5N_KVRAM`) takes context memory only as the conversation grows: a short
-conversation keeps about 54 % of experts in VRAM whatever `-c` says, and past
-128K the K/V rows move to page-locked RAM (10 KiB per position on each card
-before that; 2 KiB on the cards and 8 KiB of RAM after). The host profile
-remains 262,144 tokens. Upstream measurements at 125 W with the current Q8_0
+The host profile uses the model's full 1,048,576-token limit. The current
+engine (`M5N_KVGROW`, `M5N_KVRAM`) takes context memory only as the
+conversation grows: a short conversation keeps about 54 % of experts in VRAM
+whatever `-c` says, and past 128K the K/V rows move to page-locked RAM
+(10 KiB per position on each card before that; 2 KiB on the cards and 8 KiB
+of RAM after). Upstream measurements at 125 W with the current Q8_0
 dense-weight upload:
 
 | Conversation length | Experts in VRAM | Upstream measured |
@@ -106,14 +184,143 @@ the whole context aside at load, as before 23 December. `M5N_PARK_MIB`
 (default 8 GB) lets other conversations wait in RAM and resume where they
 stopped.
 
-## Measured on the current lab server
+## Context-size sweep on this host
+
+Measured 27 December 2026 on `p100-inference-server` with the production
+profile environment (`M5N_Q8_W=1`, `M5N_READ_POWER=0`, `MemoryMax=64G` at the
+time of the sweep) and a
+fresh engine load per `-c` setting. Coding-suite and cold-depth throughput,
+prefill and TTFT stayed within run-to-run noise from 256K through 1M, and all
+shared test outputs had identical content and reasoning SHA-256 hashes. The
+1M setting raises the K/V RAM set-aside to 8.6 GB and leaves less cgroup
+headroom.
+
+| `-c` | load s | K/V RAM GB | slots empty → full | cgroup peak GiB¹ | MemAvailable at ready GiB |
+|---:|---:|---:|---:|---:|---:|
+| 262144 | 28.4 | 2.1 | 7,713 → 6,744 | 53.29 | 71.8 |
+| 524288 | 29.2 | 4.3 | 7,704 → 6,408 | 58.33 | 69.6 |
+| 786432 | 30.1 | 6.4 | 7,695 → 6,073 | 60.35 | 67.6 |
+| 1048576 | 30.1 | 8.6 | 7,686 → 5,738 | 62.36 | 65.8 |
+
+¹ cgroup peak during the tests; the 512K-and-above runs included one extra
+295,103-token prompt.
+
+| Cold prompt tokens | prefill tok/s range | TTFT s range | reply decode tok/s range |
+|---:|---:|---:|---:|
+| 4,386 | 1,445–1,451 | 3.18–3.19 | 90.3–91.8 |
+| 59,404 | 1,799–1,806 | 33.28–33.42 | 80.2–81.7 |
+| 203,653 | 1,650–1,659 | 123.79–124.34 | 71.3–72.4 |
+| 295,103 (512K+) | 1,566–1,568 | 189.50–189.74 | 61.4–65.3 |
+
+The full coding suite likewise showed no measurable difference: greedy
+short-code decode 118.9–120.6 tok/s, a 34k-token read at 1,812–1,824 tok/s
+with 18.89–19.07 s TTFT, and cached short follow-ups at 0.26–0.27 s TTFT.
+A 1,037,421-token full-context read was not rerun here; upstream measured
+883 tok/s (19.6 min) for that case.
+
+## Concurrent requests on this host
+
+The M5N server accepts multiple HTTP clients at once but serializes
+generation: `m5n_server.py` guards the engine with one process-wide lock,
+`/props` reports `total_slots: 1`, and queued streaming requests wait while
+receiving SSE keepalive comments every 15 seconds (a disconnected client
+stops its queued or running request). The engine's generic batch-slot hooks
+(`--batch` / `BGEN`) are not implemented by M5N, so simultaneous decoding is
+not available. Other conversations can be parked in RAM (`M5N_PARK_MIB`,
+8 GiB default) between requests, but they do not run in parallel.
+
+Measured 27 December 2026 on this host with N simultaneous streaming
+requests per batch, each a distinct fresh conversation of about 1,300 prompt
+tokens and 16 output tokens (`temperature: 0`, production environment, fresh
+engine load per `-c`). Wall time is for the whole batch; TTFT is measured
+from simultaneous dispatch at 1M:
+
+| N | wall 128K | wall 256K | wall 512K | wall 768K | wall 1M | TTFT median / max 1M | max HTTP in-flight | max streaming |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 3.00 | 3.01 | 3.01 | 3.00 | 3.01 | 2.21 / 2.84 | 2 | 1 |
+| 4 | 5.06 | 5.08 | 5.10 | 5.08 | 5.10 | 3.02 / 4.93 | 4 | 1 |
+| 6 | 7.58 | 7.61 | 7.64 | 7.60 | 7.64 | 4.29 / 7.47 | 6 | 1 |
+| 8 | 10.11 | 10.15 | 10.18 | 10.14 | 10.18 | 5.56 / 10.01 | 8 | 1 |
+| 10 | 12.61 | 12.66 | 12.74 | 12.65 | 12.70 | 6.82 / 12.53 | 10 | 1 |
+| 12 | 15.15 | 15.21 | 15.28 | 15.20 | 15.27 | 8.11 / 15.11 | 12 | 1 |
+| 14 | 17.64 | 17.72 | 17.81 | 17.72 | 17.78 | 9.37 / 17.61 | 14 | 1 |
+| 16 | 20.14 | 20.22 | 20.31 | 20.20 | 20.28 | 10.60 / 20.11 | 16 | 1 |
+| 18 | 22.61 | 22.71 | 22.84 | 22.68 | 22.80 | 11.92 / 22.63 | 18 | 1 |
+| 20 | 24.97 | 25.08 | 25.22 | 25.05 | 25.17 | 13.06 / 25.00 | 20 | 1 |
+
+- No requests failed (550 requests total). Every batch had at most one
+  request streaming tokens; the other N-1 were queued in-flight.
+- Batch wall time grew linearly with N (about 1.26 s per request from N=4
+  through 20 at 1M). Changing `-c` from 128K to 1M changed wall time by at
+  most 1.1 % and TTFT by at most 0.26 s across the whole matrix.
+- Per-request engine decode held at 86.8–87.8 tok/s and active prefill at
+  about 1,220–1,233 tok/s regardless of N or `-c`; aggregate wall throughput
+  at N=20 was only 12.7 decode tok/s (16-token replies) and 0.79 requests/s.
+- Queue order is not FIFO: the first-token order differed from dispatch order
+  in 49 of 50 batches because waiting threads race for the process lock.
+- With fresh distinct conversations, the 8 GiB parking pool filled to about
+  8.5 GB (81 conversations at ~1,315 tokens each, about 105 MB each), evicted
+  28 older conversations per context, and never reused a parked conversation
+  during the same batch. At 1M the engine cgroup was 55.3 GiB at ready and
+  peaked at 63.3 GiB against its 64 GiB `MemoryMax`, leaving about 0.7 GiB
+  headroom under this workload. A single near-1M conversation's K/V rows
+  alone are about 10 GB, which exceeds the parking pool.
+- For each N and request prompt, content, reasoning and finish hashes were
+  identical at all five `-c` settings.
+
+**MemoryMax update (28 December 2026):** the production unit now sets
+`MemoryMax=92G`, raised from 64G. The measurements above were taken with
+64G; 1M-context sessions with parked conversations reached the 64G cgroup
+cap and were OOM-killed, so the unit now leaves 28 GiB more headroom.
+
+## Upgrade to 5d92a633 (29 December 2026)
+
+Measured on `p100-inference-server` with the 1M profile, `M5N_Q8_W=1`,
+`M5N_MTP=0`, and a fresh engine load per stage. The frozen benchmark corpus
+is 102,022 characters / 34,013 tokens; each stage ran the same deterministic
+prompts (`--nonce upgrade-v1`). Baseline is the live `dcf333f` build with the
+lab's local patch; `upstream` is clean `5d92a633` (BF16 dense, since the Q8_W
+option is a lab patch); `final` is `5d92a633` with both lab patches.
+
+| Test (tok/s unless noted) | Baseline `dcf333f` | Upstream `5d92a633` clean | Upstream + lab server patch | Final `5d92a633` + lab patches | Final, `M5N_SHORT=0` |
+|---|---:|---:|---:|---:|---:|
+| Short code, greedy decode | 120.0 | 90.7 | 90.5 | 116.8 | **120.2** |
+| Short code, sampled decode | 127.5 | 91.8 | 91.7 | 125.9 | 123.2 |
+| Edit whole file, decode | 199.9 | 151.8 | 151.8 | 190.7 | **214.5** |
+| Edit tool, decode (`tok_s`) | 114.6 | 89.9 | 89.8 | 120.0 | **125.5** |
+| 34k read, prefill | 1,815.5 | 1,979.7 | 1,977.0 | 1,982.7 | **1,984.1** |
+| 34k read, reply decode | 82.2 | 66.8 | 65.9 | 85.0 | **84.5** |
+| Cached short follow-up, prefill | 202.1 | 212.8 | 212.0 | 332.8 | 217.9 |
+| 4k follow-up, prefill | 1,517.5 | 1,462.2 | 1,461.0 | 1,514.2 | **1,522.2** |
+| 4k follow-up, decode | 85.3 | 73.7 | 73.0 | 87.5 | **94.5** |
+
+The final stage repeats reproduced within ~0.5 % (two full runs with the
+improved server piece cache). Edit-tool and whole-file tests passed their
+compile/run checks in every stage; edit-whole-file content/reasoning hashes
+were identical across all stages (`f7ddadb7` / `1c7c6e87`). The short-code
+benchmark hits its 512-token cap before the code snippet finishes and is not
+compiled; its greedy output hash differs between the old and upgraded engine,
+so that hash is informational rather than a correctness gate. The compile/run
+gates (`edit_whole_file`, `edit_tool`) passed in every stage.
+
+`M5N_SHORT=7` (the upstream default) makes short reads faster (77-token
+prompt 0.92 s -> 0.67 s; cached small follow-up 0.19 s -> 0.12 s) but leaves
+the next long request's expert cache in a state that slows decode: with the
+default, `edit_whole_file` is 190.7 tok/s and the short-code greedy test is
+116.8; with `M5N_SHORT=0` they are 214.5 and 120.2 tok/s, while the cached
+short follow-up returns to baseline-level 0.79 s. The lab therefore sets
+`M5N_SHORT=0` in `run_server.sh` and the unit example. The lab patch's
+tokenizer cache keeps the live fork/edit piece cache and gives the same
+benchmark hashes as the earlier prefix-only cache.
+
+## Earlier build measurements (20 December 2026)
 
 Measured 20 December 2026 on `p100-inference-server` (2 x Tesla P100 16 GB,
 200 W power limit, host governor `schedutil`, `min_perf_pct` 34, MTP off,
 `M5N_READ_POWER=0`) on the pre-update build. The upstream numbers are from the
 engine README at 125 W with the host CPU at full clock. The upstream-method CLI
 numbers below were measured on the earlier 128K profile; the 256K profile
-measurements below are pre-update. The 256K profile was then verified
+measurements below are pre-update. That 256K profile was then verified
 end-to-end again:
 direct and gateway checks passed, with 3,914-token prompt recall at 679.6 /
 709.6 tok/s and writing after it at 50.4 / 51.5 tok/s (direct / gateway).

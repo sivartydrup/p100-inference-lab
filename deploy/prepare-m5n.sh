@@ -1,7 +1,8 @@
 #!/bin/bash
 # Run as the inference user after cloning the pinned upstream revision.
-# Builds engine-m5n and its llama.cpp helper tools, downloads the unsloth
-# UD-Q8_K_XL shards and mmproj-F16, and writes the private profile.
+# Applies the lab's engine patches, builds engine-m5n and its llama.cpp helper
+# tools, downloads the unsloth UD-Q8_K_XL shards and mmproj-F16, and writes the
+# private profile.
 set -euo pipefail
 deploy_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 release="$HOME/inference/scream-m5n"
@@ -16,12 +17,17 @@ command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || {
     echo "ffmpeg and ffprobe are required in PATH (install the ffmpeg package) for WebP images" >&2
     exit 1
 }
-test "$(git rev-parse HEAD)" = dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
-if ! git apply --reverse --check "$deploy_dir/scream-m5n-unsloth.patch" 2>/dev/null; then
-    git apply "$deploy_dir/scream-m5n-unsloth.patch"
-fi
-if [ ! -x engine-m5n/m5n ]; then
+test "$(git rev-parse HEAD)" = 5d92a63336242bdd98d2914f59cfeef54f727c50
+for patch in scream-m5n-unsloth.patch scream-m5n-local.patch; do
+    if ! git apply --reverse --check "$deploy_dir/$patch" 2>/dev/null; then
+        git apply "$deploy_dir/$patch"
+    fi
+done
+build_id="$(git rev-parse HEAD)-$(cat "$deploy_dir/scream-m5n-unsloth.patch" "$deploy_dir/scream-m5n-local.patch" | sha256sum | cut -c1-16)"
+stamp="$release/.m5n-build-id"
+if [ ! -x engine-m5n/m5n ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$build_id" ]; then
     bash engine-m5n/build.sh
+    printf '%s\n' "$build_id" > "$stamp"
 fi
 
 if [ ! -d "$llama/.git" ]; then
@@ -37,7 +43,7 @@ if [ ! -f "$llama/build-cpu/bin/libmtmd.so" ]; then
         -DLLAMA_BUILD_TOOLS=ON -DLLAMA_BUILD_COMMON=ON -DCMAKE_CXX_COMPILER=g++-13 -DCMAKE_C_COMPILER=gcc-13
     cmake --build "$llama/build-cpu" -j "${JOBS:-8}" --target llama ggml-base ggml-cpu ggml mtmd
 fi
-g++ -O2 -std=c++17 -I"$llama/include" -I"$llama/ggml/include" -o engine-m5n/serve/m5n_tok \
+g++ -O2 -std=c++17 -pthread -I"$llama/include" -I"$llama/ggml/include" -o engine-m5n/serve/m5n_tok \
     engine-m5n/serve/m5n_tok.cpp -L"$llama/build-cpu/bin" -lllama -Wl,-rpath,"$llama/build-cpu/bin"
 g++ -O2 -std=c++17 -I"$llama/include" -I"$llama/ggml/include" -I"$llama/tools/mtmd" -o engine-m5n/serve/m5n_vis \
     engine-m5n/serve/m5n_vis.cpp -L"$llama/build-cpu/bin" -lmtmd -lllama -lggml -lggml-base \
@@ -93,7 +99,7 @@ import sys
 
 data = Path(sys.argv[1])
 release = Path.home() / 'inference/scream-m5n'
-alias = 'scream-m5n-nemochonk-nano-95b-a7b-256k'
+alias = 'scream-m5n-nemochonk-nano-95b-a7b-1m'
 key = (data / 'inference-key').read_text().strip()
 assert len(key) >= 32
 model = data / 'models' / 'NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf'
@@ -106,7 +112,7 @@ profile = {
     'alias': alias,
     'port': 8093,
     'api_key': key,
-    'context': 262144,
+    'context': 1048576,
     'max_output': 32768,
     'exe': str(release / 'engine-m5n' / 'm5n'),
     'tok': str(release / 'engine-m5n' / 'serve' / 'm5n_tok'),
@@ -116,7 +122,7 @@ profile = {
     'model': str(model),
     'mmproj': str(mmproj),
     'args': ['--model', str(model), '--alias', alias, '--host', '127.0.0.1', '--port', '8093',
-             '-c', '262144', '--mmproj', str(mmproj)],
+             '-c', '1048576', '--mmproj', str(mmproj)],
     'vision': {'exe': str(release / 'engine-m5n' / 'serve' / 'm5n_vis'),
                'mmproj': str(mmproj), 'model': str(model)},
 }

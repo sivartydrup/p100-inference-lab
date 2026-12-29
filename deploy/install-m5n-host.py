@@ -29,11 +29,11 @@ DATA = HOME / 'inference/scream-m5n-256k'
 UNIT = HOME / '.config/systemd/user/p100-lab-scream-m5n.service'
 GUARD = HOME / '.config/p100-gateway/gpu-engine-idle.sh'
 ENGINE = 'scream-m5n'
-ALIAS = 'scream-m5n-nemochonk-nano-95b-a7b-256k'
-LABEL = 'Mistral 5 Nano 95B A7B 256K (Scream M5N)'
+ALIAS = 'scream-m5n-nemochonk-nano-95b-a7b-1m'
+LABEL = 'Mistral 5 Nano 95B A7B 1M (Scream M5N)'
 QUANT = 'UD-Q8_K_XL'
 PORT = 8093
-CONTEXT = 262144
+CONTEXT = 1048576
 MAX_OUTPUT = 32768
 SERVING = {'alias': ALIAS, 'quantization': QUANT, 'context': CONTEXT,
            'max_output': MAX_OUTPUT, 'reasoning': True, 'vision': True}

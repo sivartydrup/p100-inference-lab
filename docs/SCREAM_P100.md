@@ -155,11 +155,12 @@ are encoded on the CPU because the host has no third GPU.
 
 The separate [Mistral 5 Nano on Scream M5N](M5N.md) profile uses the upstream
 `engine-m5n` on its own checkout and service unit. Its engine ID is
-`scream-m5n`, its gateway model ID is `scream-m5n-nemochonk-nano-95b-a7b-256k`,
-and it serves the Unsloth UD-Q8_K_XL build at 262,144 tokens. On upstream main
-the cards encode pictures by default (`--vis-on cpu` keeps the CPU path),
-conversations can park in RAM, and `-c` accepts up to 1,048,576 positions; the
-installed host profile remains 256K.
+`scream-m5n`, its gateway model ID is
+`scream-m5n-nemochonk-nano-95b-a7b-1m`, and it serves the Unsloth UD-Q8_K_XL
+build at 1,048,576 tokens. On upstream main the cards encode pictures by
+default (`--vis-on cpu` keeps the CPU path), conversations can park in RAM,
+and `-c` accepts up to 1,048,576 positions; the installed host profile uses
+that full 1M limit.
 
 Host acceptance reports are private operator artifacts, excluded from this repository.
 The historical checks exercised streaming, tool calls and image input at 150 W per card.

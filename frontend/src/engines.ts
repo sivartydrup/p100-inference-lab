@@ -7,7 +7,7 @@ export const engineNames: Record<string, string> = {
   scream: 'Scream P100',
   'scream-512k': 'Scream P100 512K',
   'scream-q4e': 'Scream Q4E 768K',
-  'scream-m5n': 'Scream M5N 256K',
+  'scream-m5n': 'Scream M5N 1M',
   'scream-mg': 'Scream MG 1M',
   'scream-ds41': 'Scream DS4 512K',
   everflow: 'Everflow Music Generator (ACE-Step)',

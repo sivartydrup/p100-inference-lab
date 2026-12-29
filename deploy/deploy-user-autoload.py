@@ -50,7 +50,7 @@ PATHS = {
         '/home/trav/inference/scream-q4e-768k/models/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf',
         '/home/trav/inference/scream-q4e-768k/models/mmproj-F16.gguf',
     ],
-    'scream-m5n-nemochonk-nano-95b-a7b-256k': [
+    'scream-m5n-nemochonk-nano-95b-a7b-1m': [
         '/home/trav/inference/scream-m5n-256k/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf',
         '/home/trav/inference/scream-m5n-256k/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00002-of-00002.gguf',
         '/home/trav/inference/scream-m5n-256k/models/mmproj-F16.gguf',
@@ -73,7 +73,7 @@ RULES = {
     'scream-flash-next-iq3-s': {'min_free_ram_gb': 96, 'min_free_disk_gb': 5, 'load_timeout_seconds': 600},
     'scream-flash-next-iq3-s-512k': {'min_free_ram_gb': 96, 'min_free_disk_gb': 5, 'load_timeout_seconds': 600},
     'scream-q4e-qwen4-35b-a3b-768k': {'min_free_ram_gb': 64, 'min_free_disk_gb': 40, 'load_timeout_seconds': 600},
-    'scream-m5n-nemochonk-nano-95b-a7b-256k': {'min_free_ram_gb': 56, 'min_free_disk_gb': 5, 'load_timeout_seconds': 300},
+    'scream-m5n-nemochonk-nano-95b-a7b-1m': {'min_free_ram_gb': 56, 'min_free_disk_gb': 5, 'load_timeout_seconds': 300},
     'scream-mg-muse-glimmer-1.5-30b-1m': {'min_free_ram_gb': 16, 'min_free_disk_gb': 5, 'load_timeout_seconds': 180},
     'scream-ds41-deepseek-v4.1-flash-512k': {'min_free_ram_gb': 116, 'min_free_disk_gb': 10, 'load_timeout_seconds': 900},
 }

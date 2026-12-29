@@ -17,7 +17,7 @@ test('shows live model switching banner and locks engine controls', async ({ pag
         items: [engine],
         lifecycle: {
           enabled: true, phase: 'loading', switching: true,
-          target_model: 'scream-m5n-nemochonk-nano-95b-a7b-256k',
+          target_model: 'scream-m5n-nemochonk-nano-95b-a7b-1m',
           target_engine: 'scream-m5n', old_engine: 'scream-mg',
           waiters: 2, started_at: Date.now() / 1000 - 12,
         },

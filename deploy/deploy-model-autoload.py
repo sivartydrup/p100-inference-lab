@@ -66,7 +66,7 @@ RULES = {
         'min_free_ram_gb': 64, 'min_free_disk_gb': 40,
         'load_timeout_seconds': 600, 'required_paths': Q4E_PATHS,
     },
-    'scream-m5n-nemochonk-nano-95b-a7b-256k': {
+    'scream-m5n-nemochonk-nano-95b-a7b-1m': {
         'min_free_ram_gb': 56, 'min_free_disk_gb': 5,
         'load_timeout_seconds': 300, 'required_paths': M5N_PATHS,
     },
