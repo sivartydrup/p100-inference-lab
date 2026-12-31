@@ -1,6 +1,8 @@
-"""Optional root broker for exactly IT8620 PWM1/PWM2 on the reviewed X99 board.
+"""Optional root broker for the reviewed IT8620/IT8792 fan channels on the X99 board.
 
 No engine actions, shell, driver loading or writable paths from requests.
+IT8620 fan2 and IT8792 fan2/fan3 are the GPU cooling channels; the CPU fan on
+IT8792 fan1 and the unpopulated IT8620 fan1 are not in the allowlist.
 """
 import argparse
 from contextlib import contextmanager
@@ -27,7 +29,16 @@ if os.name == 'posix':
 
 DEVICE = Path('/sys/devices/platform/it87.2624')
 MODES = {'full': 0, 'manual': 1, 'auto': 2}
-CHANNELS = ('fan1', 'fan2')
+# channel -> (device, controller, hardware channel)
+# fan1 is the GPU fan currently wired to IT8792 fan3. The former IT8620 fan1
+# header is unpopulated; IT8792 fan1 remains the read-only CPU fan.
+CHANNEL_SPECS = {
+    'fan1': ('it87.2656', 'it8792', 'fan3'),
+    'fan2': ('it87.2624', 'it8620', 'fan2'),
+    'fan3': ('it87.2656', 'it8792', 'fan2'),
+}
+CHANNELS = tuple(CHANNEL_SPECS)
+CONTROLLERS = (('it87.2624', 'it8620'), ('it87.2656', 'it8792'))
 RECOVERY_C = 71
 RECOVERY_SAMPLES = 3
 
@@ -39,25 +50,29 @@ class Conflict(ValueError):
 class Hardware:
     def __init__(self, device=DEVICE, dmi=Path('/sys/class/dmi/id')):
         self.device, self.dmi = device, dmi
+        self.devices = {name: device.with_name(name) for name, _ in CONTROLLERS}
 
-    def directory(self):
+    def directory(self, device_name):
         if ((self.dmi / 'board_name').read_text().strip() != 'X99-SLI-CF' or
                 (self.dmi / 'board_vendor').read_text().strip() != 'Gigabyte Technology Co., Ltd.'):
             raise ValueError('Unapproved motherboard')
-        entries = list((self.device / 'hwmon').glob('hwmon[0-9]*'))
+        controller = dict(CONTROLLERS)[device_name]
+        device = self.devices[device_name]
+        entries = list((device / 'hwmon').glob('hwmon[0-9]*'))
         if len(entries) != 1:
-            raise ValueError('Expected one IT8620 monitor')
+            raise ValueError(f'Expected one {controller} monitor')
         directory = entries[0].resolve(strict=True)
-        if directory.parent != self.device.resolve(strict=True) / 'hwmon' or (directory / 'name').read_text().strip() != 'it8620':
+        if directory.parent != device.resolve(strict=True) / 'hwmon' or (directory / 'name').read_text().strip() != controller:
             raise ValueError('Controller identity changed')
         return directory
 
     def path(self, channel, attribute):
-        if channel not in ('fan1', 'fan2') or attribute not in ('enable', 'duty', 'rpm'):
+        if channel not in CHANNEL_SPECS or attribute not in ('enable', 'duty', 'rpm'):
             raise ValueError('Unapproved fan attribute')
-        number = channel[-1]
+        device_name, _, hardware_channel = CHANNEL_SPECS[channel]
+        number = hardware_channel[-1]
         name = {'enable': f'pwm{number}_enable', 'duty': f'pwm{number}', 'rpm': f'fan{number}_input'}[attribute]
-        return self.directory() / name
+        return self.directory(device_name) / name
 
     def read(self, channel, attribute):
         path = self.path(channel, attribute)
@@ -81,11 +96,11 @@ class Hardware:
 
     def snapshot(self):
         return {channel: {'mode': self.read(channel, 'enable'), 'pwm': self.read(channel, 'duty'),
-                          'rpm': self.read(channel, 'rpm')} for channel in ('fan1', 'fan2')}
+                          'rpm': self.read(channel, 'rpm')} for channel in CHANNELS}
 
     def full(self):
         errors = []
-        for channel in ('fan1', 'fan2'):
+        for channel in CHANNELS:
             try:
                 if self.read(channel, 'enable') != 0:
                     self.write(channel, 'enable', 0)
@@ -104,15 +119,16 @@ def gpu_temperatures(identities=None):
     if result.returncode or len(result.stdout) > 1024:
         raise ValueError('GPU monitoring unavailable')
     rows = [line.split(',') for line in result.stdout.splitlines()]
+    expected = len(CHANNELS)
     if identities is not None:
-        if len(rows) != 2 or any(len(row) != 3 for row in rows):
-            raise ValueError('Expected both mapped P100 GPUs')
+        if len(rows) != expected or any(len(row) != 3 for row in rows):
+            raise ValueError('Expected all mapped P100 GPUs')
         by_uuid = {row[0].strip(): row[1:] for row in rows}
-        if set(by_uuid) != set(identities.values()):
+        if len(by_uuid) != expected or set(by_uuid) != set(identities.values()):
             raise ValueError('GPU identities changed')
         rows = [by_uuid[identities[channel]] for channel in CHANNELS]
-    if len(rows) != 2 or any(len(row) != 2 or row[0].strip() != 'Tesla P100-PCIE-16GB' for row in rows):
-        raise ValueError('Expected both P100 GPUs')
+    if len(rows) != expected or any(len(row) != 2 or row[0].strip() != 'Tesla P100-PCIE-16GB' for row in rows):
+        raise ValueError('Expected all P100 GPUs')
     values = [float(row[1]) for row in rows]
     if any(not math.isfinite(value) or not 0 <= value < 75 for value in values):
         raise ValueError('75C cutoff or invalid GPU temperature')
@@ -125,7 +141,7 @@ class Controller:
         self.lock = threading.Lock()
         self.epoch, self.revision = uuid.uuid4().hex, 0
         self.healthy, self.fault = False, None
-        self.stalls = {'fan1': 0, 'fan2': 0}
+        self.stalls = dict.fromkeys(CHANNELS, 0)
         self.curves = curves or {}
         self.custom = set()
         self.boot_pending = bool(self.curves)
@@ -209,11 +225,15 @@ class Controller:
 
     def status(self):
         readings = self.hardware.snapshot()
+        for channel, reading in readings.items():
+            device, controller, hardware_channel = CHANNEL_SPECS[channel]
+            reading.update(controller=controller, device=device, hardware_channel=hardware_channel)
         if self.curves:
             for channel in CHANNELS:
                 readings[channel]['custom'] = channel in self.custom
         return {'available': self.healthy, 'version': self.version, 'safety_override': self.fault,
-                'cutoff_c': 75, 'controller': 'it8620', 'device': 'it87.2624',
+                'cutoff_c': 75, 'controllers': [{'controller': controller, 'device': device}
+                                                 for device, controller in CONTROLLERS],
                 'custom_available': bool(self.curves), 'channels': readings}
 
     def set_duty(self, channel, duty):
@@ -256,7 +276,7 @@ class Controller:
             if set(change) not in ({'channel', 'mode', 'version', 'confirmed'}, {'channel', 'pwm', 'version', 'confirmed'}):
                 raise ValueError('Unexpected control fields')
             channel = change['channel']
-            if channel not in ('fan1', 'fan2') or change['confirmed'] is not True:
+            if channel not in CHANNELS or change['confirmed'] is not True:
                 raise ValueError('Unapproved channel or unconfirmed change')
             if change['version'] != self.version:
                 raise Conflict('Control state changed; refresh status')
@@ -400,9 +420,9 @@ def main():
         return
     if args.restore_auto:
         if max(gpu_temperatures()) >= 60:
-            raise ValueError('Restore Auto only with both GPUs below 60C')
+            raise ValueError('Restore Auto only with all GPUs below 60C')
         try:
-            for channel in ('fan1', 'fan2'):
+            for channel in CHANNELS:
                 hardware.write(channel, 'enable', 2)
                 if hardware.read(channel, 'enable') != 2: raise ValueError('Automatic mode not confirmed')
         except Exception:

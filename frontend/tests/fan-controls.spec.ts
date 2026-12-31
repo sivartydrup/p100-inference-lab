@@ -6,7 +6,8 @@ const controlKey = 'fan-management-'.repeat(4);
 async function setup(page: Page) {
   await page.clock.install();
   const state = { enabled: true, available: true, version: 'a'.repeat(32) + ':0',
-    channels: { fan1: { mode: 2, pwm: 70, rpm: 4000 }, fan2: { mode: 2, pwm: 70, rpm: 4000 } } };
+    channels: { fan1: { mode: 2, pwm: 70, rpm: 4000 }, fan2: { mode: 2, pwm: 70, rpm: 4000 },
+      fan3: { mode: 2, pwm: 70, rpm: 2960 } } };
   let fail = 0, stale = false;
   const writes: Record<string, unknown>[] = [];
   await page.route('**/api/**', async route => {
@@ -19,7 +20,7 @@ async function setup(page: Page) {
         const body = request.postDataJSON(); writes.push(body);
         if (fail) return route.fulfill({ status: fail, json: { detail: 'refused' } });
         expect(body.confirmed).toBe(true);
-        const channel = state.channels[body.channel as 'fan1' | 'fan2'];
+        const channel = state.channels[body.channel as 'fan1' | 'fan2' | 'fan3'];
         if (body.mode !== undefined) channel.mode = { full: 0, auto: 2, manual: 1 }[body.mode as 'full'];
         if (body.pwm !== undefined) channel.pwm = body.pwm;
         state.version = 'a'.repeat(32) + ':' + writes.length;
@@ -31,9 +32,11 @@ async function setup(page: Page) {
       return route.fulfill({ json: { ...(fixture.system as object), fans: {
         available: true, source: 'hwmon', controls_enabled: false, partial: false, truncated: false,
         message: 'Physical assignments unverified.', devices: [
-          { id: 'one', controller: 'it8620', device: 'it87.2624', channel: 'fan1', rpm: 4000 },
+          { id: 'one', controller: 'it8620', device: 'it87.2624', channel: 'fan1', rpm: 0 },
           { id: 'two', controller: 'it8620', device: 'it87.2624', channel: 'fan2', rpm: 0 },
-          { id: 'other', controller: 'it8792', device: 'it87.2656', channel: 'fan1', rpm: 900 },
+          { id: 'other', controller: 'it8792', device: 'it87.2656', channel: 'fan1', rpm: 900, role: 'cpu' },
+          { id: 'third', controller: 'it8792', device: 'it87.2656', channel: 'fan2', rpm: 2960 },
+          { id: 'new', controller: 'it8792', device: 'it87.2656', channel: 'fan3', rpm: 2824 },
         ],
       } } });
     }
@@ -44,7 +47,9 @@ async function setup(page: Page) {
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   const panel = page.getByRole('region', { name: 'Fan monitoring' });
-  await expect(panel.getByRole('slider', { name: 'fan1 output' })).toHaveValue('70');
+  await expect(panel.getByRole('slider', { name: 'it87.2656 fan3 output', exact: true })).toHaveValue('70');
+  await expect(panel.getByRole('slider', { name: 'it87.2656 fan2 output', exact: true })).toHaveValue('70');
+  await expect(panel.getByRole('slider', { name: 'fan2 output', exact: true })).toHaveValue('70');
   return { state, panel, writes, setFailure: (value: number) => { fail = value; }, setStale: () => { stale = true; },
     unlock: async () => {
       await panel.getByLabel('Fan control token').fill(controlKey);
@@ -52,13 +57,13 @@ async function setup(page: Page) {
     } };
 }
 
-test('two scoped mode switches, manual slider writes and live automatic output', async ({ page }) => {
+test('three scoped mode switches, manual slider writes and live automatic output', async ({ page }) => {
   const { state, panel, writes, unlock } = await setup(page);
-  const modes = panel.getByRole('radiogroup', { name: 'fan1 operating mode' });
-  const slider = panel.getByRole('slider', { name: 'fan1 output' });
+  const modes = panel.getByRole('radiogroup', { name: 'it87.2656 fan3 operating mode', exact: true });
+  const slider = panel.getByRole('slider', { name: 'it87.2656 fan3 output', exact: true });
   await expect(modes.getByRole('radio', { name: 'Auto' })).toBeChecked();
   await expect(modes.getByRole('radio', { name: 'Manual' })).toBeDisabled();
-  expect(await panel.getByRole('radiogroup').count()).toBe(2);
+  expect(await panel.getByRole('radiogroup').count()).toBe(3);
   await expect(panel.getByText('0 RPM', { exact: true })).toBeVisible();
   await unlock();
   await expect(slider).toBeDisabled();
@@ -82,11 +87,24 @@ test('two scoped mode switches, manual slider writes and live automatic output',
   expect(await page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
 });
 
+test('fan on IT8792 fan3 uses the fan1 control channel without touching the CPU fan', async ({ page }) => {
+  const { panel, writes, unlock } = await setup(page);
+  const modes = panel.getByRole('radiogroup', { name: 'it87.2656 fan3 operating mode', exact: true });
+  const slider = panel.getByRole('slider', { name: 'it87.2656 fan3 output', exact: true });
+  await expect(modes.getByRole('radio', { name: 'Auto' })).toBeChecked();
+  await expect(panel.getByRole('radiogroup', { name: 'it87.2656 fan1 operating mode' })).toHaveCount(0);
+  await expect(panel.getByText('CPU', { exact: true })).toBeVisible();
+  await unlock();
+  await modes.getByRole('radio', { name: 'Manual' }).click();
+  await expect(slider).toBeEnabled();
+  expect(writes[0]).toEqual({ channel: 'fan1', mode: 'manual', version: 'a'.repeat(32) + ':0', confirmed: true });
+});
+
 test('zero output asks for confirmation; state conflicts do not retry writes', async ({ page }) => {
   const { panel, writes, unlock, setFailure } = await setup(page);
   await unlock();
-  const slider = panel.getByRole('slider', { name: 'fan1 output' });
-  await panel.getByRole('radiogroup', { name: 'fan1 operating mode' }).getByRole('radio', { name: 'Manual' }).click();
+  const slider = panel.getByRole('slider', { name: 'it87.2656 fan3 output', exact: true });
+  await panel.getByRole('radiogroup', { name: 'it87.2656 fan3 operating mode', exact: true }).getByRole('radio', { name: 'Manual' }).click();
   await expect(slider).toBeEnabled();
   page.once('dialog', dialog => dialog.dismiss());
   await slider.press('Home');
@@ -103,7 +121,7 @@ test('zero output asks for confirmation; state conflicts do not retry writes', a
 test('stale telemetry blocks fan changes and forbidden writes clear the credential', async ({ page }) => {
   const { panel, writes, unlock, setFailure, setStale } = await setup(page);
   await unlock(); setFailure(403);
-  const full = panel.getByRole('radiogroup', { name: 'fan1 operating mode' }).getByRole('radio', { name: 'Full' });
+  const full = panel.getByRole('radiogroup', { name: 'it87.2656 fan3 operating mode', exact: true }).getByRole('radio', { name: 'Full' });
   await full.click();
   await expect(panel.getByLabel('Fan control token')).toHaveValue('');
   setFailure(0); await unlock(); setStale();

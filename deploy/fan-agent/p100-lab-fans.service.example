@@ -1,6 +1,6 @@
 # Install only after the documented isolated host acceptance and code review.
 [Unit]
-Description=P100 lab IT8620 fan1/fan2 control broker
+Description=P100 lab IT8620/IT8792 fan control broker
 After=systemd-modules-load.service
 StartLimitIntervalSec=120
 StartLimitBurst=3
@@ -25,8 +25,10 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 ProtectSystem=strict
 ProtectHome=yes
-# Only this controller subtree is writable; broker code permits PWM1/2 only.
-ReadWritePaths=/sys/devices/platform/it87.2624
+# Only these controller subtrees are writable. Broker code permits IT8620 PWM2
+# and IT8792 PWM2/PWM3 only; the IT8792 PWM1 CPU fan and IT8620 PWM1 remain
+# excluded.
+ReadWritePaths=/sys/devices/platform/it87.2624 /sys/devices/platform/it87.2656
 ReadOnlyPaths=/sys /proc/sys /proc/sysrq-trigger
 # Explicit bind takes precedence over the implicit API sysfs mount.
 BindReadOnlyPaths=/sys

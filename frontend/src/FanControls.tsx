@@ -81,12 +81,13 @@ export function useFanControls(token: string, stale: boolean) {
     editable: unlocked && !busy && !stale && state?.available === true && Date.now() - received.current <= 5000 };
 }
 
-export function FanControl({ channel, mode, pwm, custom, customAvailable, editable, busy, change }: {
-  channel: string; mode?: number | null; pwm?: number | null; editable: boolean; busy: boolean;
+export function FanControl({ channel, label, mode, pwm, custom, customAvailable, editable, busy, change }: {
+  channel: string; label?: string; mode?: number | null; pwm?: number | null; editable: boolean; busy: boolean;
   custom?: boolean; customAvailable?: boolean;
   change: (value: Change) => Promise<void>;
 }) {
   const [draft, setDraft] = useState<number | null>(null);
+  const shown = label ?? channel;
   const selected = custom ? 'custom' : mode == null ? undefined : hardwareModes[mode];
   const manual = selected === 'manual';
   const valid = pwm != null && Number.isInteger(pwm) && pwm >= 0 && pwm <= 255;
@@ -97,23 +98,23 @@ export function FanControl({ channel, mode, pwm, custom, customAvailable, editab
     finally { setDraft(null); }
   }
   return <div className="fan-controls">
-    <div role="radiogroup" aria-label={channel + ' operating mode'} className="fan-mode-switch">
+    <div role="radiogroup" aria-label={shown + ' operating mode'} className="fan-mode-switch">
       {modeOptions.filter(option => option.mode !== 'custom' || customAvailable).map(option => <button type="button" role="radio" key={option.mode}
         aria-checked={selected === option.mode} disabled={!active}
         onClick={() => { if (selected !== option.mode) { setDraft(null); void change({ channel, mode: option.mode }); } }}>
         {option.label}
       </button>)}
     </div>
-    <label>{channel} output <output>{valid ? (draft ?? pwm) + ' / 255' : 'Unavailable'}</output>
+    <label>{shown} output <output>{valid ? (draft ?? pwm) + ' / 255' : 'Unavailable'}</output>
       <input type="range" min="0" max="255" step="1" value={draft ?? (valid ? pwm : 0)!}
-        disabled={!active || !manual} aria-label={channel + ' output'}
+        disabled={!active || !manual} aria-label={shown + ' output'}
         onChange={event => setDraft(event.target.valueAsNumber)}
         onPointerUp={event => void commit(event.currentTarget.valueAsNumber)}
         onPointerCancel={() => setDraft(null)}
         onKeyUp={event => { if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) void commit(event.currentTarget.valueAsNumber); }}
         onBlur={event => { if (draft !== null) void commit(event.currentTarget.valueAsNumber); }} />
     </label>
-    <p className="muted">{custom ? `Follows GPU ${channel === 'fan1' ? '0' : '1'} temperature. Full speed at 72°C.`
+    <p className="muted">{custom ? 'Follows its mapped P100 temperature curve. Full speed at 72°C.'
       : manual ? 'Release the slider to apply. Output level is not an RPM target.'
       : mode === 0 ? 'Full-speed override active; the slider shows the stored duty register.'
       : 'Live output; editing is available in Manual mode.'}</p>

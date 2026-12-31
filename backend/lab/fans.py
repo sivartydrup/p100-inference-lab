@@ -4,6 +4,14 @@ from pathlib import Path
 import re
 
 
+CPU_FAN = ('it8792', 'it87.2656', 'fan1')
+CONTROLLED_FANS = {
+    ('it8620', 'it87.2624', 'fan2'),
+    ('it8792', 'it87.2656', 'fan2'),
+    ('it8792', 'it87.2656', 'fan3'),
+}
+
+
 def _text(path, limit=80):
     with path.open('r', encoding='ascii') as stream:
         value = stream.read(limit + 1).strip()
@@ -63,7 +71,9 @@ def fan_metrics(root=Path('/sys/class/hwmon')):
                 partial = True
             item = {'id': f'{controller}:{device}:{channel}', 'controller': controller,
                     'device': device, 'channel': channel, 'rpm': rpm}
-            if controller == 'it8620' and device == 'it87.2624' and channel in ('fan1', 'fan2'):
+            if (controller, device, channel) == CPU_FAN:
+                item['role'] = 'cpu'
+            if (controller, device, channel) in CONTROLLED_FANS:
                 try:
                     output, mode = _text(directory / ('pwm' + channel[-1]), 3), _text(directory / ('pwm' + channel[-1] + '_enable'), 1)
                     if not output.isdigit() or not 0 <= int(output) <= 255 or mode not in ('0', '1', '2'):

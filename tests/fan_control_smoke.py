@@ -16,17 +16,17 @@ root=Path('/broker');os.chown(root,0,10001);os.chmod(root,0o750)
 for name,variable in [('ipc','FAN_IPC'),('control','CONTROL')]:
  p=root/name;p.write_text(os.environ[variable]);os.chown(p,0,10001);os.chmod(p,0o640)
 class Hardware:
- def __init__(self):self.values={c:{'mode':2,'pwm':70,'rpm':4000} for c in ('fan1','fan2')}
+ def __init__(self):self.values={c:{'mode':2,'pwm':70,'rpm':4000} for c in ('fan1','fan2','fan3')}
  def read(self,c,a):return self.values[c][{'enable':'mode','duty':'pwm','rpm':'rpm'}[a]]
  def write(self,c,a,v):
-  assert c in ('fan1','fan2') and a in ('enable','duty')
+  assert c in ('fan1','fan2','fan3') and a in ('enable','duty')
   self.values[c][{'enable':'mode','duty':'pwm'}[a]]=v
  def snapshot(self):return {k:dict(v) for k,v in self.values.items()}
  def full(self):
   for c in self.values:self.write(c,'enable',0)
 def temperatures():
  if (root/'fault').exists():raise ValueError('synthetic monitor failure')
- return [40,42]
+ return [40,42,43]
 control=Controller(Hardware(),temperatures);control.guard()
 with Server(root/'agent.sock',control,os.environ['FAN_IPC']) as server:
  os.chown(root/'agent.sock',0,10001);os.chmod(root/'agent.sock',0o660)
@@ -92,7 +92,7 @@ def main():
         assert request()[1]['channels']['fan1']['mode'] == 2
         status, full = request({**body, 'mode': 'full', 'version': automatic['version']}, admin=True)
         assert status == 200 and full['channels']['fan1']['mode'] == 0
-        assert full['channels']['fan2']['mode'] == 2
+        assert full['channels']['fan2']['mode'] == 2 and full['channels']['fan3']['mode'] == 2
         docker('exec', broker, 'python', '-c', "open('/broker/fault','w').close()")
         assert request({**body, 'version': full['version']}, admin=True)[0] == 409
         fallback = request()[1]

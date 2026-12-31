@@ -5,15 +5,18 @@ const fans = {
   available: true, source: 'hwmon', controls_enabled: false, partial: true, truncated: false,
   message: 'Some fan readings are unavailable.',
   devices: [
-    { id: 'a', controller: 'it8620', device: 'it87.2624', channel: 'fan1', rpm: 4245 },
-    { id: 'b', controller: 'it8620', device: 'it87.2624', channel: 'fan2', rpm: 0 },
-    { id: 'c', controller: 'it8792', device: 'it87.2656', channel: 'fan1', rpm: null },
+    { id: 'a', controller: 'it8620', device: 'it87.2624', channel: 'fan1', rpm: 0 },
+    { id: 'b', controller: 'it8620', device: 'it87.2624', channel: 'fan2', rpm: 4245 },
+    { id: 'c', controller: 'it8792', device: 'it87.2656', channel: 'fan1', rpm: null, role: 'cpu' },
+    { id: 'd', controller: 'it8792', device: 'it87.2656', channel: 'fan2', rpm: 2960 },
+    { id: 'e', controller: 'it8792', device: 'it87.2656', channel: 'fan3', rpm: 2824 },
   ],
 };
 
 test('Custom mode follows each GPU and can be selected independently', async ({ page }) => {
   const channels = { fan1: { mode: 1, pwm: 105, rpm: 2900, custom: true },
-    fan2: { mode: 1, pwm: 65, rpm: 2000, custom: false } };
+    fan2: { mode: 1, pwm: 65, rpm: 2000, custom: false },
+    fan3: { mode: 1, pwm: 65, rpm: 2900, custom: true } };
   const credential = 'curve-control-passphrase-verified';
   const changes: unknown[] = [];
   await page.route('**/api/**', async route => {
@@ -36,14 +39,19 @@ test('Custom mode follows each GPU and can be selected independently', async ({ 
   await page.getByRole('button', { name: 'Hardware', exact: true }).click();
   await page.getByLabel('Fan control token').fill(credential);
   await page.getByRole('button', { name: 'Unlock fan controls' }).click();
-  const first = page.getByRole('radiogroup', { name: 'fan1 operating mode' });
-  const second = page.getByRole('radiogroup', { name: 'fan2 operating mode' });
+  const first = page.getByRole('radiogroup', { name: 'it87.2656 fan3 operating mode', exact: true });
+  const second = page.getByRole('radiogroup', { name: 'fan2 operating mode', exact: true });
+  const third = page.getByRole('radiogroup', { name: 'it87.2656 fan2 operating mode', exact: true });
+  await expect(page.getByRole('radiogroup', { name: 'it87.2656 fan1 operating mode' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: 'Fan monitoring' }).getByText('CPU', { exact: true })).toBeVisible();
   await expect(first.getByRole('radio', { name: 'Custom' })).toBeChecked();
-  await expect(page.getByRole('slider', { name: 'fan1 output' })).toBeDisabled();
-  await expect(page.getByRole('slider', { name: 'fan2 output' })).toBeEnabled();
+  await expect(page.getByRole('slider', { name: 'it87.2656 fan3 output', exact: true })).toBeDisabled();
+  await expect(page.getByRole('slider', { name: 'fan2 output', exact: true })).toBeEnabled();
+  await expect(third.getByRole('radio', { name: 'Custom' })).toBeChecked();
+  await expect(page.getByRole('slider', { name: 'it87.2656 fan2 output', exact: true })).toBeDisabled();
   await second.getByRole('radio', { name: 'Custom' }).click();
   await expect(second.getByRole('radio', { name: 'Custom' })).toBeChecked();
-  await expect(page.getByRole('slider', { name: 'fan2 output' })).toBeDisabled();
+  await expect(page.getByRole('slider', { name: 'fan2 output', exact: true })).toBeDisabled();
   expect(changes).toEqual([{ channel: 'fan2', mode: 'custom', version: 'a'.repeat(32) + ':0', confirmed: true }]);
 });
 
@@ -72,7 +80,11 @@ test('fan readings distinguish zero, missing, stale and disappearing channels', 
   await expect(panel.getByText('No rotation reported', { exact: false })).toBeVisible();
   await panel.getByRole('button', { name: 'Hide zero-RPM inputs', exact: true }).click();
   await expect(panel.getByText('0 RPM', { exact: true })).toHaveCount(0);
-  await expect(panel.getByRole('slider')).toBeDisabled();
+  await expect(panel.getByRole('slider', { name: 'fan2 output', exact: true })).toBeDisabled();
+  await expect(panel.getByRole('slider', { name: 'it87.2656 fan2 output', exact: true })).toBeDisabled();
+  await expect(panel.getByRole('slider', { name: 'it87.2656 fan3 output', exact: true })).toBeDisabled();
+  await expect(panel.getByText('CPU', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('radiogroup', { name: 'it87.2656 fan1 operating mode' })).toHaveCount(0);
   await page.screenshot({ path: 'test-results/fan-monitoring-desktop.png', fullPage: true });
   current = { ...fans, devices: fans.devices.map(fan => fan.id === 'b' ? { ...fan, rpm: 4300 } : fan) };
   await page.clock.fastForward(6000);

@@ -18,14 +18,14 @@ from test_engine_control import ADMIN, AUTH, settings
 
 class Fixture:
     def __init__(self):
-        self.values = {channel: {'mode': 2, 'pwm': 70, 'rpm': 4000} for channel in ('fan1', 'fan2')}
+        self.values = {channel: {'mode': 2, 'pwm': 70, 'rpm': 4000} for channel in ('fan1', 'fan2', 'fan3')}
         self.writes = []
 
     def read(self, channel, attribute):
         return self.values[channel][{'enable': 'mode', 'duty': 'pwm', 'rpm': 'rpm'}[attribute]]
 
     def write(self, channel, attribute, value):
-        assert channel in ('fan1', 'fan2') and attribute in ('enable', 'duty')
+        assert channel in ('fan1', 'fan2', 'fan3') and attribute in ('enable', 'duty')
         self.writes.append((channel, attribute, value))
         self.values[channel][{'enable': 'mode', 'duty': 'pwm'}[attribute]] = value
 
@@ -37,7 +37,7 @@ class Fixture:
 
 def controller():
     hardware = Fixture()
-    control = Controller(hardware, lambda: [40, 42])
+    control = Controller(hardware, lambda: [40, 42, 43])
     control.guard()
     return control, hardware
 
@@ -61,14 +61,15 @@ def test_manual_preserves_current_level_and_edits_require_manual():
     assert change(control, mode='full')['channels']['fan1']['mode'] == 0
     hw.values['fan1']['pwm'] = 40  # Full bypasses this stored value.
     assert change(control, mode='manual')['channels']['fan1']['pwm'] == 255
-    assert hw.values['fan2']['mode'] == 2
+    assert hw.values['fan2']['mode'] == 2 and hw.values['fan3']['mode'] == 2
 
 
-def test_custom_starts_on_both_channels_and_manual_takes_over_one_channel():
+def test_custom_starts_on_all_channels_and_manual_takes_over_one_channel():
     hw = Fixture()
-    temps = [37, 37]
+    temps = [37, 37, 37]
     points = [(65, 2000), (105, 2900), (160, 4000), (235, 5000), (255, 5000)]
-    curves = {'fan1': FanCurve(points, 105, 3500), 'fan2': FanCurve(points, 65, 3400)}
+    curves = {channel: FanCurve(points, 105 if channel == 'fan1' else 65, 3500 if channel == 'fan1' else 3400)
+              for channel in ('fan1', 'fan2', 'fan3')}
     control = Controller(hw, lambda: temps, curves)
     control.guard()
     status = control.status()
@@ -77,6 +78,7 @@ def test_custom_starts_on_both_channels_and_manual_takes_over_one_channel():
                for row in status['channels'].values())
     hw.values['fan1']['pwm'] = 105
     hw.values['fan2']['pwm'] = 65
+    hw.values['fan3']['pwm'] = 65
     temps[0] = 72
     hw.writes.clear()
     control.guard()
@@ -86,6 +88,7 @@ def test_custom_starts_on_both_channels_and_manual_takes_over_one_channel():
     assert not change(control, mode='manual')['channels']['fan1']['custom']
     assert change(control, pwm=128)['channels']['fan2']['custom']
     assert change(control, mode='custom')['channels']['fan1']['custom']
+    assert control.status()['channels']['fan3']['custom']
     control.temperatures = lambda: (_ for _ in ()).throw(ValueError('monitoring lost'))
     control.guard()
     control.temperatures = lambda: temps
@@ -99,25 +102,25 @@ def test_custom_starts_on_both_channels_and_manual_takes_over_one_channel():
                for row in control.status()['channels'].values())
 
 
-def test_recovery_waits_for_cool_temperatures_and_both_tachometers():
+def test_recovery_waits_for_cool_temperatures_and_all_tachometers():
     control, hw = controller()
     change(control, mode='manual')
     change(control, pwm=128)
     control.temperatures = lambda: (_ for _ in ()).throw(ValueError('telemetry missing'))
     control.guard()
     fault_version = control.version
-    control.temperatures = lambda: [72, 45]
+    control.temperatures = lambda: [72, 45, 45]
     for _ in range(4):
         control.guard()
     assert not control.healthy
-    control.temperatures = lambda: [71, 45]
+    control.temperatures = lambda: [71, 45, 45]
     for _ in range(2):
         control.guard()
     with pytest.raises(Conflict):
         change(control, mode='manual')
-    hw.values['fan2']['rpm'] = 0
+    hw.values['fan3']['rpm'] = 0
     control.guard()
-    hw.values['fan2']['rpm'] = 4000
+    hw.values['fan3']['rpm'] = 4000
     for _ in range(2):
         control.guard()
     assert not control.healthy
@@ -125,7 +128,7 @@ def test_recovery_waits_for_cool_temperatures_and_both_tachometers():
     control.guard()
     assert control.healthy and control.fault is None and control.version != fault_version
     assert hw.values['fan1']['mode'] == 1 and hw.values['fan1']['pwm'] == 128
-    assert hw.values['fan2']['mode'] == 2
+    assert hw.values['fan2']['mode'] == 2 and hw.values['fan3']['mode'] == 2
 
 
 def test_operator_full_request_during_recovery_is_preserved():
@@ -134,11 +137,11 @@ def test_operator_full_request_during_recovery_is_preserved():
     control.temperatures = lambda: (_ for _ in ()).throw(ValueError('telemetry missing'))
     control.guard()
     change(control, mode='full')
-    control.temperatures = lambda: [40, 42]
+    control.temperatures = lambda: [40, 42, 43]
     for _ in range(3):
         control.guard()
     assert hw.values['fan1']['mode'] == 0
-    assert hw.values['fan2']['mode'] == 2
+    assert hw.values['fan2']['mode'] == 2 and hw.values['fan3']['mode'] == 2
 
 
 @pytest.mark.parametrize('invalid', [
@@ -163,7 +166,7 @@ def test_stale_request_and_busy_controller_refuse_without_writes():
     assert not hw.writes
 
 
-def test_temperature_loss_stall_and_write_failure_force_both_full():
+def test_temperature_loss_stall_and_write_failure_force_all_full():
     control, hw = controller()
     change(control, mode='manual')
     control.temperatures = lambda: (_ for _ in ()).throw(ValueError('unavailable'))
@@ -171,7 +174,7 @@ def test_temperature_loss_stall_and_write_failure_force_both_full():
     assert not control.status()['available'] and control.status()['safety_override']
     assert all(value['mode'] == 0 for value in hw.values.values())
     with pytest.raises(Conflict): change(control, mode='auto')
-    control.temperatures = lambda: [40, 42]
+    control.temperatures = lambda: [40, 42, 43]
     for _ in range(3): control.guard()
     change(control, mode='manual')
     hw.values['fan1']['rpm'] = 0
@@ -189,23 +192,38 @@ def test_temperature_loss_stall_and_write_failure_force_both_full():
     assert all(value['mode'] == 0 for value in hw.values.values())
 
 
-@pytest.mark.parametrize('raw', ['Tesla P100-PCIE-16GB,74\nTesla P100-PCIE-16GB,40',
-                               'Tesla P100-PCIE-16GB,75\nTesla P100-PCIE-16GB,40',
-                               'Tesla P100-PCIE-16GB,nan\nTesla P100-PCIE-16GB,40',
-                               'Other GPU,40\nOther GPU,40'])
+@pytest.mark.parametrize('raw', ['Tesla P100-PCIE-16GB,74\nTesla P100-PCIE-16GB,40\nTesla P100-PCIE-16GB,41',
+                               'Tesla P100-PCIE-16GB,75\nTesla P100-PCIE-16GB,40\nTesla P100-PCIE-16GB,41',
+                               'Tesla P100-PCIE-16GB,nan\nTesla P100-PCIE-16GB,40\nTesla P100-PCIE-16GB,41',
+                               'Other GPU,40\nOther GPU,40\nOther GPU,40',
+                               'Tesla P100-PCIE-16GB,40\nTesla P100-PCIE-16GB,41'])
 def test_gpu_guard_is_read_only_and_cutoff_is_75(raw):
     from types import SimpleNamespace
     from lab.fan_agent import gpu_temperatures
     with patch('lab.fan_agent.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=raw)) as run:
-        if ',74' in raw: assert gpu_temperatures() == [74, 40]
+        if ',74' in raw: assert gpu_temperatures() == [74, 40, 41]
         else:
             with pytest.raises(ValueError): gpu_temperatures()
         assert run.call_args.args[0] == ['/usr/bin/nvidia-smi', '--query-gpu=name,temperature.gpu', '--format=csv,noheader,nounits']
         assert 'shell' not in run.call_args.kwargs
 
 
+def test_gpu_guard_maps_three_uuids_in_channel_order():
+    from types import SimpleNamespace
+    from lab.fan_agent import CHANNELS, gpu_temperatures
+    identities = {channel: f'GPU-{index}' for index, channel in enumerate(CHANNELS)}
+    stdout = '\n'.join([
+        f"{identities['fan3']},Tesla P100-PCIE-16GB,31",
+        f"{identities['fan1']},Tesla P100-PCIE-16GB,34",
+        f"{identities['fan2']},Tesla P100-PCIE-16GB,37",
+    ])
+    with patch('lab.fan_agent.subprocess.run', return_value=SimpleNamespace(returncode=0, stdout=stdout)) as run:
+        assert gpu_temperatures(identities) == [34, 37, 31]
+        assert '--query-gpu=uuid,name,temperature.gpu' in run.call_args.args[0]
+
+
 @pytest.mark.skipif(os.name != 'posix', reason='Linux sysfs operations')
-def test_real_attribute_allowlist_never_opens_pwm3_or_pwm4(tmp_path):
+def test_real_attribute_allowlist_never_touches_cpu_or_unreviewed_channels(tmp_path):
     dmi = tmp_path / 'dmi'; dmi.mkdir()
     (dmi / 'board_name').write_text('X99-SLI-CF')
     (dmi / 'board_vendor').write_text('Gigabyte Technology Co., Ltd.')
@@ -213,17 +231,32 @@ def test_real_attribute_allowlist_never_opens_pwm3_or_pwm4(tmp_path):
     (hwmon / 'name').write_text('it8620')
     for channel in (1, 2):
         for suffix, value in [('_enable', '2\n'), ('', '70\n')]: (hwmon / f'pwm{channel}{suffix}').write_text(value)
-        (hwmon / f'fan{channel}_input').write_text('4000\n')
+        (hwmon / f'fan{channel}_input').write_text('0\n' if channel == 1 else '4000\n')
     for name in ('pwm3', 'pwm3_enable', 'pwm4', 'pwm4_enable'): (hwmon / name).write_text('untouched')
+    second = tmp_path / 'it87.2656'; secondary = second / 'hwmon/hwmon3'; secondary.mkdir(parents=True)
+    (secondary / 'name').write_text('it8792')
+    for name, value in [('pwm1', '70\n'), ('pwm1_enable', '2\n'), ('fan1_input', '897\n'),
+                        ('pwm2', '70\n'), ('pwm2_enable', '2\n'), ('fan2_input', '2960\n'),
+                        ('pwm3', '70\n'), ('pwm3_enable', '2\n'), ('fan3_input', '2900\n')]:
+        (secondary / name).write_text(value)
     hw = Hardware(device, dmi)
-    assert hw.snapshot()['fan1']['pwm'] == 70
+    assert hw.snapshot()['fan1']['pwm'] == 70 and hw.snapshot()['fan2']['pwm'] == 70
+    assert hw.snapshot()['fan3']['pwm'] == 70
     hw.write('fan1', 'duty', 80)
-    assert (hwmon / 'pwm1').read_text() == '80\n'
-    for channel in ('fan3', 'fan4', '../pwm4'):
+    assert (secondary / 'pwm3').read_text() == '80\n'
+    hw.write('fan2', 'duty', 85)
+    assert (hwmon / 'pwm2').read_text() == '85\n'
+    hw.write('fan3', 'duty', 90)
+    assert (secondary / 'pwm2').read_text() == '90\n'
+    for channel in ('fan4', '../pwm4', 'pwm1'):
         with pytest.raises(ValueError): hw.write(channel, 'enable', 0)
-    for name in ('pwm3', 'pwm3_enable', 'pwm4', 'pwm4_enable'): assert (hwmon / name).read_text() == 'untouched'
-    (dmi / 'board_name').write_text('different board')
+    for name in ('pwm1', 'pwm1_enable', 'pwm3', 'pwm3_enable', 'pwm4', 'pwm4_enable'):
+        assert (hwmon / name).read_text() == ('70\n' if name == 'pwm1' else '2\n' if name == 'pwm1_enable' else 'untouched')
+    assert (secondary / 'pwm1').read_text() == '70\n' and (secondary / 'pwm1_enable').read_text() == '2\n'
+    (secondary / 'name').write_text('it8620')
     with pytest.raises(ValueError): hw.write('fan1', 'enable', 0)
+    (dmi / 'board_name').write_text('different board')
+    with pytest.raises(ValueError): hw.write('fan2', 'enable', 0)
 
 
 def test_http_requires_two_credentials_strict_fields_and_audits(tmp_path):
@@ -281,17 +314,17 @@ def test_unix_transport_authentication_and_stale_version():
 
 
 @pytest.mark.skipif(os.name != 'posix', reason='Linux service entrypoints')
-def test_operator_helpers_only_write_two_allowlisted_channels():
+def test_operator_helpers_only_write_three_allowlisted_channels():
     from lab.fan_agent import main
     hw = Fixture()
     with patch('lab.fan_agent.Hardware', return_value=hw), patch('lab.fan_agent.os.geteuid', return_value=0):
         with patch('sys.argv', ['fan-agent', '--failsafe']): main()
-        assert hw.writes == [('fan1', 'enable', 0), ('fan2', 'enable', 0)]
+        assert hw.writes == [('fan1', 'enable', 0), ('fan2', 'enable', 0), ('fan3', 'enable', 0)]
         hw.writes.clear()
-        with patch('sys.argv', ['fan-agent', '--restore-auto']), patch('lab.fan_agent.gpu_temperatures', return_value=[40, 40]): main()
-        assert hw.writes == [('fan1', 'enable', 2), ('fan2', 'enable', 2)]
+        with patch('sys.argv', ['fan-agent', '--restore-auto']), patch('lab.fan_agent.gpu_temperatures', return_value=[40, 40, 40]): main()
+        assert hw.writes == [('fan1', 'enable', 2), ('fan2', 'enable', 2), ('fan3', 'enable', 2)]
         hw.writes.clear()
-        with patch('sys.argv', ['fan-agent', '--restore-auto']), patch('lab.fan_agent.gpu_temperatures', return_value=[60, 40]):
+        with patch('sys.argv', ['fan-agent', '--restore-auto']), patch('lab.fan_agent.gpu_temperatures', return_value=[60, 40, 40]):
             with pytest.raises(ValueError): main()
         assert not hw.writes
 

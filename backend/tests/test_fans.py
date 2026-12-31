@@ -7,10 +7,10 @@ from lab.fans import fan_metrics
 from lab.telemetry import sample
 
 
-def controller(root, index=0):
+def controller(root, index=0, controller_name='it8620'):
     directory = root / f'hwmon{index}'
     directory.mkdir(parents=True)
-    (directory / 'name').write_text('it8620\n')
+    (directory / 'name').write_text(controller_name + '\n')
     (directory / 'device').mkdir()
     return directory
 
@@ -103,6 +103,23 @@ def test_live_sample_includes_fans(tmp_path):
         assert sample('live', tmp_path)['fans'] == fans
 
 
+def test_second_controller_marks_cpu_fan_and_exposes_both_gpu_fan_outputs(tmp_path):
+    directory = controller(tmp_path, 0, 'it8792')
+    for channel in (1, 2, 3):
+        (directory / f'fan{channel}_input').write_text('896' if channel == 1 else '2960')
+        (directory / f'pwm{channel}').write_text('70')
+        (directory / f'pwm{channel}_enable').write_text('2')
+    original = Path.resolve
+    def resolve(path, *args, **kwargs):
+        return Path('/sys/devices/platform/it87.2656') if path.name == 'device' else original(path, *args, **kwargs)
+    with patch.object(Path, 'resolve', resolve):
+        result = fan_metrics(tmp_path)
+    assert [item.get('pwm') for item in result['devices']] == [None, 70, 70]
+    assert [item.get('pwm_enable') for item in result['devices']] == [None, 2, 2]
+    assert [item.get('role') for item in result['devices']] == ['cpu', None, None]
+    assert not result['controls_enabled']
+
+
 def test_only_reviewed_controller_channels_get_live_mode_and_output(tmp_path):
     directory = controller(tmp_path)
     for channel in (1, 2, 3, 4):
@@ -114,6 +131,7 @@ def test_only_reviewed_controller_channels_get_live_mode_and_output(tmp_path):
         return Path('/sys/devices/platform/it87.2624') if path.name == 'device' else original(path, *args, **kwargs)
     with patch.object(Path, 'resolve', resolve):
         result = fan_metrics(tmp_path)
-    assert [item.get('pwm') for item in result['devices']] == [70, 70, None, None]
-    assert [item.get('pwm_enable') for item in result['devices']] == [2, 2, None, None]
+    assert [item.get('pwm') for item in result['devices']] == [None, 70, None, None]
+    assert [item.get('pwm_enable') for item in result['devices']] == [None, 2, None, None]
+    assert [item.get('role') for item in result['devices']] == [None, None, None, None]
     assert not result['controls_enabled']
