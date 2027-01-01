@@ -20,7 +20,7 @@ Run it with sudo on the Ubuntu host, with the inference engines idle:
 sudo /usr/bin/python3 /opt/p100-lab-fans-curve-20261126/match-fan-gpu.py
 ```
 
-The host's idle motherboard Auto curve holds the fans around 3,200–4,700 RPM. Even with a 160 W CUDA load, that was enough cooling to keep the P100s below 58°C indefinitely, so the all-Auto method could never produce a thermal contrast. The default baseline is therefore a low reviewed **Manual PWM 65** state. This is the same floor the measured fan curves already use as their idle point; it gives enough thermal headroom while keeping the fans spinning. `--baseline-mode auto` retains the original all-Auto variant for systems with weaker idle fan speeds.
+The host's idle motherboard Auto curve holds the fans around 3,200–4,700 RPM. With the initial ~140 W test workload, that was enough cooling to keep the P100s below the 58°C target indefinitely, so the all-Auto method could never produce a thermal contrast. The default baseline is therefore a low reviewed **Manual PWM 65** state. This is the same floor the measured fan curves already use as their idle point; it gives enough thermal headroom while keeping the fans spinning. `--baseline-mode auto` retains the original all-Auto variant for systems with weaker idle fan speeds.
 
 For each GPU, the script performs:
 

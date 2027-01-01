@@ -1,10 +1,16 @@
 # Architecture and API
 
 Optional [fan controls](FAN_CONTROLS.md) use a distinct root Unix-socket broker;
-the API remains non-root. The broker is limited to the reviewed IT8620's two
-channels, with no shell or engine operations. Existing telemetry still performs
-read-only RPM/mode/duty reads. A separate control-status poll and versioned
-mutations drive the mode switches and Manual-only sliders.
+the API remains non-root. The broker is limited to three reviewed GPU fan
+channels: IT8620 `it87.2624` fan2 and IT8792 `it87.2656` fan2/fan3. IT8792
+`it87.2656` fan1 is the CPU fan, remains read-only and is labelled CPU; the
+unpopulated IT8620 `it87.2624` fan1 is not controlled. The broker has no shell
+or engine operations. Existing telemetry performs read-only RPM reads and adds
+read-only `pwm`/`pwm_enable` fields only for those three controlled identities.
+A separate control-status poll and versioned mutations drive the mode switches
+and Manual-only sliders. The operator-run [fan-to-GPU matching
+tool](FAN_GPU_MATCHING.md) re-measures the per-channel GPU UUID mapping through
+the same broker after hardware changes.
 
 The optional [fixed Kmic agent](ENGINE_AGENT.md) connects live host service/model
 status and four separately authorized actions over a private Unix socket. It
@@ -32,10 +38,14 @@ Windows browser → Ubuntu port 3000 → a non-root container containing compile
 
 ## Telemetry and engine adapters
 
-[Fan monitoring](FAN_MONITORING.md) adds a bounded, RPM-only hwmon collector to
-the shared system sample. The UI labels simulated, unavailable, partial and stale
-readings and makes no verified fan-to-GPU assignment. No control attributes,
-subprocesses, driver loading or new host mounts/permissions are used.
+[Fan monitoring](FAN_MONITORING.md) adds a bounded, read-only hwmon collector to
+the shared system sample. It reads RPM for all inputs and read-only
+`pwm`/`pwm_enable` only for the three reviewed controlled identities, plus a
+derived `role: "cpu"` marker on IT8792 fan1. The UI labels simulated,
+unavailable, partial and stale readings. Sensor names alone make no verified
+fan-to-GPU assignment; the separate matching tool records one explicitly. No
+control writes, subprocesses, driver loading or new host mounts/permissions are
+used by the monitoring collector.
 
 LAB_TELEMETRY is mock (default on Windows) or live (default elsewhere; explicitly set in Compose). Samples identify mode and scope. Mock data is a fixed simulated development fixture, never an inferred P100 result. Live CPU/RAM use /host/proc in Compose; disk is the DB volume filesystem. GPU telemetry uses one fixed nvidia-smi query with a five-second timeout, tolerates absent tools/drivers and unknown metrics, and issues no tuning commands. Netdata is neither reconfigured nor proxied.
 
