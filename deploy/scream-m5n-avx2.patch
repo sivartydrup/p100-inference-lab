@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index ee0b6f5..9dd53e3 100644
+index ee0b6f5..578d96d 100644
 --- a/README.md
 +++ b/README.md
 @@ -126,7 +126,7 @@ the reasoning's wording with the same final answer; the first 16 tokens matched
@@ -7,12 +7,12 @@ index ee0b6f5..9dd53e3 100644
  [docs/GUIDE.md](docs/GUIDE.md#two-quadro-p5000-16-gb).<br>
  ⁶ On its own prompts at 125 W, not the shared tests above: new code through its server, with the model's MTP head drafting and the host CPU at its full clock, on
 -the current upload (31 Dec, with the processors computing the experts the cards miss, `M5N_CPU`, which wants AVX-512; 153 the day before; every greedy reply the same; prose 136-149; a powersave governor costs more: [why](engine-m5n/README.md#host-cpu-clock)), and a
-+the current upload (31 Dec, with the processors computing the experts the cards miss, `M5N_CPU`, which wants AVX-512 or AVX2 with FMA and BMI2; 153 the day before; every greedy reply the same; prose 136-149; a powersave governor costs more: [why](engine-m5n/README.md#host-cpu-clock)), and a
++the current upload (31 Dec, with the processors computing the experts the cards miss, `M5N_CPU`, which wants AVX-512, or AVX2 with FMA and BMI2 when built with `AVX2=1`; 153 the day before; every greedy reply the same; prose 136-149; a powersave governor costs more: [why](engine-m5n/README.md#host-cpu-clock)), and a
  33,577-token prompt read layer by layer from a cold expert cache in FP16 with short sums (a 4,198-token one 1,160). `M5N_PF_HALF=0` reads in
  FP32 (990 and 810). The edit: a Python file rewritten with docstrings, drafts from the conversation. ([Mistral 5 Nano](#-mistral-5-nano-an-engine-of-its-own))<br>
  ⁷ These builds read the prompt with f32 products where the P100 rounds f16 ones, so their answers are the P100's at rounding
 diff --git a/engine-m5n/README.md b/engine-m5n/README.md
-index a7f6c9f..517fd5a 100644
+index a7f6c9f..604aea5 100644
 --- a/engine-m5n/README.md
 +++ b/engine-m5n/README.md
 @@ -304,9 +304,10 @@ with ggml-org's current upload (Q8_0 dense weights) and the host CPU at its full
@@ -22,10 +22,10 @@ index a7f6c9f..517fd5a 100644
 -  after a long read. Now five threads a card compute such a half from the RAM it lies in, in 52-62 us, while the bus brings others. They use AVX-512 in 256-bit steps (a Xeon Bronze 3106 falls to 0.8 GHz under 512-bit products and holds 1.3 under
 -  these), the card's own chains of products and tree of sums, and a table of its tanh that the card fills at the start, so a row has the same bits whoever made it. Every start compares 30,720 numbers of both; if one differed, or on a processor
 -  without AVX-512, the experts would go over PCIe as before. The half follows into its VRAM slot later. In the timeline of a window at 1,500 tokens the wait for missing experts went from 728 to 56 us, the time in which no kernel runs from 1,656 to 838.
-+  after a long read. Now five threads a card on AVX-512 (nine on AVX2) compute such a half from the RAM it lies in, in 52-62 us on AVX-512, while the bus brings others. They use AVX-512, or AVX2 with FMA and BMI2 on a processor without AVX-512, in
-+  256-bit steps (a Xeon Bronze 3106 falls to 0.8 GHz under 512-bit products and holds 1.3 under these), the card's own chains of products and tree of sums, and a table of its tanh that the card fills at the start, so a row has the same bits whoever
-+  made it. `build.sh` picks the code for the machine it runs on (`AVX2=1` / `AVX2=0`: a build for another machine). Every start compares 30,720 numbers of both; if one differed, or on a processor without AVX-512 or AVX2 + FMA + BMI2, the experts would
-+  go over PCIe as before. The half follows into its VRAM slot later. In the timeline of a window at 1,500 tokens the wait for missing experts went from 728 to 56 us, the time in which no kernel runs from 1,656 to 838.
++  after a long read. Now five threads a card (nine when built with `AVX2=1`) compute such a half from the RAM it lies in, in 52-62 us on AVX-512, while the bus brings others. They use AVX-512, or AVX2 with FMA and BMI2 when
++  `build.sh` is given `AVX2=1` (the default build is AVX-512), in 256-bit steps (a Xeon Bronze 3106 falls to 0.8 GHz under 512-bit products and holds 1.3 under these), the card's own chains of products and tree of sums, and a table of its
++  tanh that the card fills at the start, so a row has the same bits whoever made it. Every start compares 30,720 numbers of both; if one differed, or on a processor without what it was built for (AVX-512, or AVX2 with FMA and BMI2 when
++  built with `AVX2=1`), the experts would go over PCIe as before. The half follows into its VRAM slot later. In the timeline of a window at 1,500 tokens the wait for missing experts went from 728 to 56 us, the time in which no kernel runs from 1,656 to 838.
    Three things made it work:
    - **The picks earlier.** One launch at the start of a MoE block has the router, the experts' input and the mixer's input product (`k_gwr`, `M5N_GWR`), so the host knows the missing halves ~35 us after the block's start instead of 87.
    - **Pages that stay where they are** (`M5N_HEXP_OWN`, `bench/mb_abit.cpp`, `bench/mb_reg.cu`). After some loads a processor was three times as slow, and neither its clock nor the RAM nor page faults said why. When RAM is short, Linux clears the
@@ -34,97 +34,132 @@ index a7f6c9f..517fd5a 100644
  ## Requirements
  
 -- Two Tesla P100 16 GB (or two Quadro P5000 16 GB with `--p5000`, see below), CUDA 12 (nvcc + cuBLAS), g++-13 (or `CXX=...`), for the full writing speed a processor with AVX-512 and eight cores a card
-+- Two Tesla P100 16 GB (or two Quadro P5000 16 GB with `--p5000`, see below), CUDA 12 (nvcc + cuBLAS), g++-13 (or `CXX=...`), for the full writing speed a processor with AVX-512 or AVX2 (FMA, BMI2) and eight cores a card
++- Two Tesla P100 16 GB (or two Quadro P5000 16 GB with `--p5000`, see below), CUDA 12 (nvcc + cuBLAS), g++-13 (or `CXX=...`), for the full writing speed a processor with AVX-512, or AVX2 with FMA and BMI2 when built with `AVX2=1`, and eight cores a card
    (`M5N_CPU`; without them the missing experts go over PCIe, as before 31 Dec), about **52 GB of free RAM** for the pinned experts
    (2 × 24.8 GB with the MTP head's) besides the model file's page cache. Our machine has 99 GiB. Conversations that wait take up to 8 GB more, as long as 6 GB stay free
    (`M5N_PARK_MIB=0`: none), pictures 1.8 GB from the first one on.
-@@ -654,7 +655,8 @@ To test writing deep in a conversation without reading it every time, `M5N_STATE
+@@ -500,6 +501,7 @@ llama.cpp on the CPU (a current build that knows NemoChonk):
+ 
+ ```bash
+ bash engine-m5n/build.sh                       # -> engine-m5n/m5n (~1 minute; waits while free RAM is low)
++AVX2=1 bash engine-m5n/build.sh                # the processors' experts in AVX2 (FMA, BMI2), for a processor without AVX-512
+ bash engine-m5n/build.sh --p5000               # -> engine-m5n/build-p5000/m5n (sm_61, M5N_P5000=1)
+ ARCH=sm_61 bash engine-m5n/build.sh            # Titan Xp and other GP102 / GP104 cards ("Other cards" below)
+ L=/path/to/llama.cpp
+@@ -514,7 +516,7 @@ g++ -O2 -std=c++17 -I$L/include -I$L/ggml/include -o engine-m5n/ref/ref_dump eng
+ ### Other cards
+ 
+ We build and test on the P100 (sm_60) only. Since 31 Dec a window's joined launches (`M5N_GDPS=2`, `M5N_SJ`, `M5N_GWR`) want 56 SMs a card, because their 56 blocks wait for each other. The engine looks at the cards at the start and keeps to the
+-launches before on a GP102 (30 SMs) or GP104 (20). The rest of that day's work does not depend on it: a window's attention at once runs everywhere, the processors' experts where the processor has AVX-512. Three reports from other machines, the first two of that build too:
++launches before on a GP102 (30 SMs) or GP104 (20). The rest of that day's work does not depend on it: a window's attention at once runs everywhere, the processors' experts where the processor has AVX-512 (or AVX2 with `AVX2=1` at build). Three reports from other machines, the first two of that build too:
+ 
+ - **Two Titan Xp 12 GB** (sm_61; dexmac221, [#81](https://github.com/Megla123/Scream-P100/issues/81)): `ARCH=sm_61 bash engine-m5n/build.sh`,
+   which also makes FP32 the default read. (A GP102 or GP104 runs FP16 at 1/64 of its FP32 rate: on these cards the default sm_60 build,
+@@ -654,7 +656,8 @@ To test writing deep in a conversation without reading it every time, `M5N_STATE
  | `M5N_MTP_SURE`, `M5N_MTP_TAIL` | 1, 64 | the server: the head's drafts offered by its own certainty (0: by how the last ones fared); so many of the prompt's last tokens in the head's memory (0: it starts with the reply, at most 256). The same replies |
  | `M5N_MTP_TOKENS` | `serve/mtp_tokens.bin` | the tokens the head may draft, a bit each (`tools/mtp_tokens.py` makes the file from your own texts); 0: the whole vocabulary. The same replies |
  | `M5N_MTP_HIT`, `M5N_TOPW`, `M5N_KEEP1` | 1 | 0: a draft waits for all its experts; a sampled token's candidates row by row; the states back in 64 copies a card. The same replies |
 -| `M5N_CPU` | auto (`run_server.sh`), 0 (test program) | writing: threads a card that compute the experts missing in VRAM from the RAM they lie in, [beside the bus](#how-it-works). auto: 5 where every card has eight cores of its own (of those a container or `taskset` leaves to the engine) and they know AVX-512, else none; 0: the missing experts go over PCIe. The same bits |
-+| `M5N_CPU` | auto (`run_server.sh`), 0 (test program) | writing: threads a card that compute the experts missing in VRAM from the RAM they lie in, [beside the bus](#how-it-works). auto: 5 on AVX-512, 9 on AVX2 (up to one less than the cores a card has) where every card has eight cores of its own (of those a container or `taskset` leaves to the engine) and the processor has AVX-512 or AVX2 with FMA and BMI2, else none; 0: the missing experts go over PCIe. The same bits |
-+| `AVX2` (build) | as the machine is | 1: the processors' experts in AVX2 (FMA, BMI2), 0: in AVX-512 (F, BW, DQ, VL); `build.sh` picks the code for the machine it runs on, and the engine checks the processor at the start. The same bits |
++| `M5N_CPU` | auto (`run_server.sh`), 0 (test program) | writing: threads a card that compute the experts missing in VRAM from the RAM they lie in, [beside the bus](#how-it-works). auto: 5 on AVX-512 (9 on an `AVX2=1` build, up to one less than the cores a card has) where every card has eight cores of its own (of those a container or `taskset` leaves to the engine) and the processor has what the build needs (AVX-512, or AVX2 with FMA and BMI2 in an `AVX2=1` build), else none; 0: the missing experts go over PCIe. The same bits |
++| `AVX2` (build) | 0 | 1: the processors' experts in AVX2 (FMA, BMI2), for a processor without AVX-512; 0: in AVX-512 (F, BW, DQ, VL). The engine checks the processor at the start and uses PCIe when it lacks what the build needs. The same bits |
  | `M5N_CPU_BUS`, `M5N_CPU_LATE`, `M5N_CPU_GAP`, `M5N_CPU_END`, `M5N_CPU_FIRST`, `M5N_CPU_SLOW` | 2, 2, 250, 8, 1, 110 | how the processor and the bus share the RAM. The bus helps with long batches only (1: by estimate, 0: never); pieces a half on its way into its slot; us worth of copies in a gap; halves at a window's end; a batch is handed out before the lists for the card; us a half from which a batch counts as disturbed (when most are, 64 blocks go over the bus). The same bits |
  | `M5N_HEXP_OWN`, `M5N_NUMA_BALANCE` | 1, 0 | the experts' RAM in private pages of the engine's own (0: `cudaHostAlloc`, also when the driver does not take them or too little RAM is free for them all); 1: Linux's NUMA balancing may move the engine's pages, as before |
  | `M5N_GWR`, `M5N_SJ`, `M5N_ATW`, `M5N_ATS`, `M5N_ATS_MIN` | 1, 1, 1, 1, 128 | writing in windows: the joined launches at a MoE block's start and end, the attention of all tokens at once past 2,048 positions and, from `ATS_MIN` positions on, below that (0: the launches before). The first two only on cards with 56 SMs or more. The same bits; `bench/mb_gwr.cu`, `mb_sdj.cu`, `mb_atw.cu`, `mb_ats.cu` |
 diff --git a/engine-m5n/build.sh b/engine-m5n/build.sh
-index 50a94c5..9ef3b56 100755
+index 50a94c5..9a71fd3 100755
 --- a/engine-m5n/build.sh
 +++ b/engine-m5n/build.sh
-@@ -3,6 +3,8 @@
+@@ -3,6 +3,9 @@
  #   bash engine-m5n/build.sh                # sm_60, engine-m5n/m5n (the P100 build, unchanged)
  #   ARCH=sm_61 bash engine-m5n/build.sh     # Titan Xp and other GP102 / GP104 cards (README.md, "Other cards")
  #   bash engine-m5n/build.sh --p5000        # sm_61 (M5N_ARCH=61, M5N_P5000=1), engine-m5n/build-p5000/m5n
-+# M5N_CPU (the processor's experts) is built for AVX-512 when the build host has it, or AVX2+FMA+BMI2 otherwise
-+# (AVX2=1 / AVX2=0 overrides the detection and builds for another machine).
++#   AVX2=1 bash engine-m5n/build.sh         # the processors' experts in AVX2 + FMA + BMI2, for a processor without AVX-512
++# M5N_CPU (the processor's experts) is built for AVX-512 by default; AVX2=1 builds it for AVX2 + FMA + BMI2 instead.
++# The engine still checks the processor at the start and sends the missing experts over PCIe when it lacks what was built for.
  # The engine knows what it was built for: only an sm_60 build reads prompts in FP16 by default (serve/run_server.sh).
  # The m5n kernels already compute in f32 throughout (f16 only for K/V storage, cublasSgemm for the dense prompt GEMMs); the
  # P5000 build adds the target arch, the output directory and the explicit -DM5N_P5000=1 guard for its opt-in DP4A path.
-@@ -24,6 +26,11 @@ avail() { awk '/^MemAvailable:/{print int($2/1048576)}' /proc/meminfo; }
+@@ -24,6 +27,9 @@ avail() { awk '/^MemAvailable:/{print int($2/1048576)}' /proc/meminfo; }
  [ "$(avail)" -lt 30 ] && { echo "build: only $(avail) GiB free, no build"; exit 1; }
  CXX=${CXX:-g++-13}; PY=${PY:-python3}
  ARCH=${ARCH:-sm_60}
-+if [ -z "${AVX2:-}" ]; then
-+  AVX2=0
-+  for f in avx512f avx512bw avx512dq avx512vl; do grep -qw "$f" /proc/cpuinfo || AVX2=1; done
-+fi
++AVX2=${AVX2:-0}
 +CPU_DEF=; [ "$AVX2" = 1 ] && CPU_DEF=-DM5N_CPU_AVX2=1
++CPU_NOTE=; [ "$AVX2" = 1 ] && CPU_NOTE="; M5N_CPU AVX2"
  [[ "$ARCH" =~ ^sm_[0-9]+$ ]] || { echo "build: ARCH=$ARCH: sm_60 (the default) or sm_61"; exit 1; }
  FIX=${SASSFIX:-$D/../engine-mg/tools/sassfix.py}
  if [ "$ARCH" != sm_60 ] || [ "${M5N_SASSFIX:-1}" = 0 ] || [ ! -f "$FIX" ] || ! command -v "$PY" > /dev/null; then FIX=; fi
-@@ -115,7 +122,7 @@ steps() {
+@@ -101,10 +107,10 @@ rm -f -- "$probe_src" "$probe_obj" "$probe_log"
+ steps() {
+   set -e
+   if [ -z "$FIX" ]; then
+-    "${NVC[@]}" -c -o "$W/m5n.o" "$D/src/m5n.cu"
++    "${NVC[@]}" $CPU_DEF -c -o "$W/m5n.o" "$D/src/m5n.cu"
+   else   # nvcc's own steps with one more behind ptxas
+     mkdir -p "$W/k"; cd "$W/k"
+-    "${NVC[@]}" --keep --keep-dir "$W/k" --dryrun -c -o "$W/m5n.o" "$D/src/m5n.cu" 2>&1 | sed -n 's/^#\$ //p' > "$W/steps.sh"
++    "${NVC[@]}" $CPU_DEF --keep --keep-dir "$W/k" --dryrun -c -o "$W/m5n.o" "$D/src/m5n.cu" 2>&1 | sed -n 's/^#\$ //p' > "$W/steps.sh"
+     awk -v py="$PY" -v fix="$FIX" -v perm="$(dirname "$FIX")/sassperm.py" -v pnames="${M5N_SASSPERM_KERNELS:-k_hg3,k_moe_up64,k_moe_half2}" -v rnames="${M5N_REUSE_KERNELS:-k_hg3,k_moe_up64,k_moe_half2,k_moe_dns}" -v names="${M5N_SASSFIX_KERNELS:-k_hgc,k_hg3,k_moe_up64,k_moe_half2,k_hgs,k_up_few,k_dn_few}" '
+       /^[A-Za-z_][A-Za-z_0-9]*=/ { p = index($0, "="); v = substr($0, p + 1); gsub(/"/, "\\\"", v); print "export " substr($0, 1, p) "\"" v "\""; next }
+       { print $0 " || exit 1" }
+@@ -115,7 +121,7 @@ steps() {
    fi
    "${NV[@]}" -c -o "$W/gguf_min.o" "$D/src/gguf_min.cpp"
    "${NV[@]}" -c -o "$W/q4e_serve.o" "$D/src/q4e_serve.cpp"
 -  "$CXX" -O3 -std=c++17 -Wall -c -o "$W/m5n_cpu.o" "$D/src/m5n_cpu.cpp"   # (M5N_CPU: the file asks for AVX-512 itself, and the engine looks at the processor before it uses it)
-+  "$CXX" -O3 -std=c++17 -Wall $CPU_DEF -c -o "$W/m5n_cpu.o" "$D/src/m5n_cpu.cpp"   # (M5N_CPU: AVX-512, or AVX2 when M5N_CPU_AVX2 is set; the engine checks the processor at start)
++  "$CXX" -O3 -std=c++17 -Wall $CPU_DEF -c -o "$W/m5n_cpu.o" "$D/src/m5n_cpu.cpp"   # (M5N_CPU: AVX-512, or AVX2 with AVX2=1; the engine checks the processor at start)
    nvcc -arch="$ARCH" -ccbin "$CXX" -o "$OUT.new" "$W/m5n.o" "$W/gguf_min.o" "$W/q4e_serve.o" "$W/m5n_cpu.o" -lcublas
  }
  rm -f "$OUT.new"
-@@ -128,4 +135,4 @@ done
+@@ -128,4 +134,4 @@ done
  wait $P || echo "build: failed, see $OUT.log"
  grep -iE "error|warning|CHECK" "$OUT.log" | head -30
  grep "^sassfix.*HFMA2" "$OUT.log" | awk '{a += $(NF-2); b += $NF; n++} END {if (n) print "sassfix: " n " kernels, bank conflicts " a " -> " b}'
 -[ -x "$OUT.new" ] && mv "$OUT.new" "$OUT" && echo "build: $OUT ($ARCH)"
-+[ -x "$OUT.new" ] && mv "$OUT.new" "$OUT" && echo "build: $OUT ($ARCH; M5N_CPU $([ "$AVX2" = 1 ] && echo AVX2 || echo AVX-512))"
++[ -x "$OUT.new" ] && mv "$OUT.new" "$OUT" && echo "build: $OUT ($ARCH$CPU_NOTE)"
 diff --git a/engine-m5n/serve/run_server.sh b/engine-m5n/serve/run_server.sh
-index 603155c..13da4e1 100755
+index f6fe33c..2ba93a9 100755
 --- a/engine-m5n/serve/run_server.sh
 +++ b/engine-m5n/serve/run_server.sh
-@@ -23,7 +23,7 @@ export Q4E_COUPLE="${Q4E_COUPLE:-1}"
+@@ -19,8 +19,8 @@ export M5N_WCOST="${M5N_WCOST-7.9,8.9,10.9,13.1}"
+ export Q4E_COUPLE="${Q4E_COUPLE:-1}"
  # drafts from the conversation itself, checked in windows: the same answers, faster where a reply repeats the conversation (0: none)
  export M5N_LOOKUP="${M5N_LOOKUP:-3}"
- # the experts a window misses in VRAM are computed by the processor beside each card while the bus brings others: the same bits, no waiting (README.md, "How it works"). auto: five threads a card
+-# the experts a window misses in VRAM are computed by the processor beside each card while the bus brings others: the same bits, no waiting (README.md, "How it works"). auto: five threads a card
 -# where every card has eight cores of its own and they know AVX-512; a number: that many; 0: they all go over PCIe, as before 31 Dec 2026
-+# where every card has eight cores of its own and the processor has AVX-512 (5 threads) or AVX2 (9, up to one less than its cores) with FMA and BMI2; a number: that many; 0: they all go over PCIe, as before 31 Dec 2026
++# the experts a window misses in VRAM are computed by the processor beside each card while the bus brings others: the same bits, no waiting (README.md, "How it works"). auto: five threads a card (nine on an AVX2=1 build)
++# where every card has eight cores of its own and the processor has what the build needs: AVX-512, or AVX2 with FMA and BMI2 (AVX2=1); a number: that many; 0: they all go over PCIe, as before 31 Dec 2026
  export M5N_CPU="${M5N_CPU:-auto}"
  # prompts are read in FP16 with short sums, 1.5x faster than FP32 with no loss we can measure; M5N_PF_HALF=0: in FP32 (README.md, "Reading in FP16 or FP32")
  # auto: FP16 if the engine was built for sm_60, FP32 if not (a GP102 or GP104 runs FP16 at 1/64 of its FP32 rate)
 diff --git a/engine-m5n/src/m5n.cu b/engine-m5n/src/m5n.cu
-index 5305445..d3a6be7 100644
+index 83a5c48..c113e60 100644
 --- a/engine-m5n/src/m5n.cu
 +++ b/engine-m5n/src/m5n.cu
-@@ -2344,14 +2344,14 @@ struct Engine {
-     };
+@@ -2197,13 +2197,21 @@ struct Engine {
      std::shared_ptr<NodeTab> cpu_tab[NC];
      void cpu_init() {
--        const bool own = env("M5N_CPU") && !std::strcmp(env("M5N_CPU"), "auto");   // (run_server.sh) five threads a card where every card has eight cores of its own
--        cpu = own ? 5 : env("M5N_CPU") ? atoi(env("M5N_CPU")) : 0;
-+        const bool own = env("M5N_CPU") && !std::strcmp(env("M5N_CPU"), "auto");   // (run_server.sh) 5 threads a card on AVX-512, 9 on AVX2, where every card has eight cores of its own
-+        cpu = own ? CpuExperts::auto_threads() : env("M5N_CPU") ? atoi(env("M5N_CPU")) : 0;
+         const bool own = env("M5N_CPU") && !std::strcmp(env("M5N_CPU"), "auto");   // (run_server.sh) five threads a card where every card has eight cores of its own
++#ifdef M5N_CPU_AVX2
++        cpu = own ? 9 : env("M5N_CPU") ? atoi(env("M5N_CPU")) : 0;   // AVX2 build: nine threads a card
++#else
+         cpu = own ? 5 : env("M5N_CPU") ? atoi(env("M5N_CPU")) : 0;
++#endif
          if (cpu <= 0) return;
          std::string why[NC];
          for (int c = 0; own && c < NC; ++c)
              if (const size_t n = node_cpus(c).size(); n < 8) why[0] = "M5N_CPU=auto: card " + std::to_string(c) + " has " + std::to_string(n) + " cores beside it, 8 wanted";
          std::vector<float> act;
--        if (!CpuExperts::supported()) why[0] = "no AVX-512";
-+        if (!CpuExperts::supported()) why[0] = "no AVX-512 or AVX2+FMA+BMI2 (build or processor)";
++#ifdef M5N_CPU_AVX2
++        if (!CpuExperts::supported()) why[0] = "no AVX2+FMA+BMI2";
++#else
+         if (!CpuExperts::supported()) why[0] = "no AVX-512";
++#endif
          else if (!why[0].empty()) {}
          else if (!M.cards[0].win.on || !g_dnc) why[0] = "no windows, or M5N_DNCOL=0";
          else {
 diff --git a/engine-m5n/src/m5n_cpu.cpp b/engine-m5n/src/m5n_cpu.cpp
-index c86892f..ee648d1 100644
+index c86892f..c482724 100644
 --- a/engine-m5n/src/m5n_cpu.cpp
 +++ b/engine-m5n/src/m5n_cpu.cpp
 @@ -1,4 +1,5 @@
@@ -254,7 +289,7 @@ index c86892f..ee648d1 100644
              _mm_pause();
              if (++spins > 30000000) return false;
              __asm__ volatile("" ::: "memory");
-@@ -315,7 +359,18 @@ struct CpuExperts::Work {
+@@ -315,7 +359,11 @@ struct CpuExperts::Work {
      alignas(64) uint32_t nz[CX_MAXJ][DNB];
  };
  bool CpuExperts::supported() {
@@ -263,18 +298,11 @@ index c86892f..ee648d1 100644
 +#else
      return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw") && __builtin_cpu_supports("avx512dq") && __builtin_cpu_supports("avx512vl") && __builtin_cpu_supports("bmi2");
 +#endif
-+}
-+int CpuExperts::auto_threads() {
-+#ifdef M5N_CPU_AVX2
-+    return 9;
-+#else
-+    return 5;
-+#endif
  }
  static double now_us() { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
  CpuExperts::CpuExperts(std::vector<int> cpus, int threads, const float* tab) : cpus_(std::move(cpus)), nt_(threads), tab_(tab) {
 diff --git a/engine-m5n/src/m5n_cpu.hpp b/engine-m5n/src/m5n_cpu.hpp
-index e46d6de..a27401c 100644
+index e46d6de..a2db2b1 100644
 --- a/engine-m5n/src/m5n_cpu.hpp
 +++ b/engine-m5n/src/m5n_cpu.hpp
 @@ -1,7 +1,7 @@
@@ -286,11 +314,3 @@ index e46d6de..a27401c 100644
  #pragma once
  #include <atomic>
  #include <condition_variable>
-@@ -35,6 +35,7 @@ public:
-     void finish();   // the caller helps with what is left, back when every row is out; nothing to do: at once
-     void run(const CpuJob* jobs, int n, const float* lat, int T, float* out) { start(jobs, n, lat, T, out), finish(); }
-     static bool supported();
-+    static int auto_threads();   // M5N_CPU=auto: five threads a card on AVX-512, nine on AVX2 (capped to the cores a card has)
-     static void none(float* p, size_t n, uint32_t word);         // p[0 .. n) = word (n a multiple of 8)
-     static bool wait(const float* p, size_t n, uint32_t word);   // until none of p[0 .. n) is word any more; false: not within ~2 s
-     double busy_us = 0;      // start() to the last row, summed over the batches finish() has seen

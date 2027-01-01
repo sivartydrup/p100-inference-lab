@@ -61,9 +61,11 @@ The pinned upstream tree also includes its 29–31 December M5N work:
 private expert pages, the `M5N_COLD` expert-retention policy, and
 processor-computed missing experts (`M5N_CPU`). This host's Xeon E5-2698 v4
 has no AVX-512, so upstream's AVX-512 `M5N_CPU` path disables itself on this
-machine. `deploy/scream-m5n-avx2.patch` adds the AVX2 implementation from the
-fork branch [`m5n-cpu-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-cpu-avx2)
-so the processor path runs here with 9 threads a card.
+machine. `deploy/scream-m5n-avx2.patch` adds the opt-in AVX2 implementation
+from the fork branch
+[`m5n-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-avx2)
+(`AVX2=1` at build time; upstream default stays AVX-512), so the processor
+path runs here with 9 threads a card.
 
 ## Prepare and deploy
 
@@ -81,7 +83,7 @@ cp ~/inference/scream-m5n-lab-install/p100-lab-scream-m5n.service.example \
    ~/.config/systemd/user/p100-lab-scream-m5n.service
 ```
 
-Preparation applies all three patches, builds `engine-m5n`, pins and builds
+Preparation applies all three patches, builds `engine-m5n` with `AVX2=1`, pins and builds
 llama.cpp for the CPU tokenizer/vision helpers (the 27 December `m5n_tok`
 uses `std::thread`, so its compile line adds `-pthread`), downloads and
 verifies the unsloth shards and projector, creates a private key and writes
@@ -320,19 +322,21 @@ probabilities, different words for a fixed seed). The whole suite improved
 the third card to `PCIE_3` to restore two x16 links is still the next
 hardware step.
 
-## AVX2 CPU experts (fork branch `m5n-cpu-avx2`, 1 January 2027)
+## AVX2 CPU experts (fork branch `m5n-avx2`, 1 January 2027)
 
 The host Xeon E5-2698 v4 has AVX2, FMA and BMI2 but no AVX-512, so the
 upstream `M5N_CPU` path stays off on an unpatched tree. The fork branch
-[`m5n-cpu-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-cpu-avx2)
-(commit `8d6b5b3b7b`, based on `4a598d5`) adds an AVX2 implementation of
-`engine-m5n/src/m5n_cpu.cpp`, selects it in `build.sh` when the build host
-lacks AVX-512 (`AVX2=1`/`AVX2=0` override), and uses 9 threads a card for
-`M5N_CPU=auto` on AVX2 (5 on AVX-512). The AVX2 startup self-test passed with
+[`m5n-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-avx2)
+(commit `9f641ed8d4`, based on `4a598d5`) adds an AVX2 implementation of
+`engine-m5n/src/m5n_cpu.cpp`, built only with `AVX2=1` (the default build is
+unchanged AVX-512), and uses 9 threads a card for `M5N_CPU=auto` on an AVX2
+build (5 unchanged on AVX-512). The default `m5n_cpu.o` is byte-identical to
+upstream with g++-13, and on this host the default build logs `no AVX-512`
+and keeps the experts on PCIe. The AVX2 startup self-test passed with
 30,720 of 30,720 numbers matching each card's bits on every run. The patch
-applies cleanly to `4a598d5` and a clean worktree built with
-`M5N_CPU AVX2`. It is deployed on production as
-`deploy/scream-m5n-avx2.patch` on top of the two lab patches.
+applies cleanly to `4a598d5` and a clean worktree built with `AVX2=1`. It is
+deployed on production as `deploy/scream-m5n-avx2.patch` on top of the two
+lab patches.
 
 Measured 1 January 2027 on the deployed production unit (GPU0+1 pair, PCIe
 x16 + x8) with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
@@ -342,26 +346,26 @@ same protocol:
 
 | Test | Production `4a598d5` x16+x8 | Production AVX2 x16+x8 (3 runs) | Change |
 |---|---:|---:|---:|
-| Short code, greedy decode (tok/s) | 119.74 | **123.43** | +3.1 % |
-| Short code, sampled decode (tok/s) | 131.39 | **136.01** | +3.5 % |
-| Edit whole file, prefill (tok/s) | 785.74 | **789.23** | +0.4 % |
-| Edit whole file, decode (tok/s) | 253.45 | **268.70** | +6.0 % |
-| Edit tool, multi-turn decode (tok/s) | 121.34 | **130.41** | +7.5 % |
-| Edit tool, total wall (s) | 4.57 | **4.38** | −4.1 % |
-| 34k read, prefill (tok/s) | 1,797.97 | **1,804.18** | +0.3 % |
-| 34k read, reply decode (tok/s) | 67.80 | **74.49** | +9.9 % |
-| Cached short follow-up, decode (tok/s) | 117.78 | **124.37** | +5.6 % |
-| 4k follow-up, decode (tok/s) | 73.35 | **80.87** | +10.3 % |
-| Benchmark suite wall (s) | 46.66 | **45.66** | −2.1 % |
+| Short code, greedy decode (tok/s) | 119.74 | **122.60** | +2.4 % |
+| Short code, sampled decode (tok/s) | 131.39 | **136.24** | +3.7 % |
+| Edit whole file, prefill (tok/s) | 785.74 | **786.44** | +0.1 % |
+| Edit whole file, decode (tok/s) | 253.45 | **268.63** | +6.0 % |
+| Edit tool, multi-turn decode (tok/s) | 121.34 | **130.16** | +7.3 % |
+| Edit tool, total wall (s) | 4.57 | **4.40** | −3.8 % |
+| 34k read, prefill (tok/s) | 1,797.97 | **1,796.21** | −0.1 % |
+| 34k read, reply decode (tok/s) | 67.80 | **74.11** | +9.3 % |
+| Cached short follow-up, decode (tok/s) | 117.78 | **122.17** | +3.7 % |
+| 4k follow-up, decode (tok/s) | 73.35 | **80.99** | +10.4 % |
+| Benchmark suite wall (s) | 46.66 | **45.81** | −1.8 % |
 
 All 13 content/reasoning SHA-256 hashes and the edit-tool final file SHA-256
 matched the production baseline on all three production runs; both edit
-compile/run checks passed. The earlier three staged AVX2 runs measured 45.58 s
-suite wall, and their per-test means stayed within 1.7 % of the deployed
-production means on every test, confirming the staging results. For reference,
-the earlier ported `4a598d5` x8/x8 baseline measured 47.81 s suite wall, 246.9
-tok/s edit decode and 67.43 tok/s 34k reply decode, so AVX2 lifts the mixed
-pair across all tests and extends its lead over x8.
+compile/run checks passed (`ok=true`). The earlier three staged AVX2 runs
+measured 45.58 s suite wall, and their per-test means stayed within 1.6 % of
+the deployed production means on every test, confirming the staging results.
+For reference, the earlier ported `4a598d5` x8/x8 baseline measured 47.81 s
+suite wall, 246.9 tok/s edit decode and 67.43 tok/s 34k reply decode, so AVX2
+lifts the mixed pair across all tests and extends its lead over x8.
 
 The one-run tuning screen showed 5 threads a card was too few (edit decode
 248.9, tool 121.0, 34k reply 67.45, suite 46.80 s); 7 threads (265.5, 130.8,
@@ -371,19 +375,17 @@ one). `M5N_CPU_SLOW=0` and `M5N_CPU_BUS=0` raised 34k reply decode to
 74.6–78.2 tok/s in the screen, with tool decode 128.6–129.2 tok/s and suite
 wall 45.66–45.85 s, within noise of the defaults; they remain optional knobs.
 **Production deployment (1 January 2027):** `deploy/scream-m5n-avx2.patch` is
-applied on the production checkout and the engine rebuilt (`M5N_CPU AVX2`)
-with `engine-m5n/m5n` SHA-256
-`3274a3fae0ba6805ba023f46989436b4369142d4e28933cd3e166e1895e15e8a` and build
-id `4a598d5dc6ad301580410004aec8bd713bc29b39-071a1e094218dca7`; the old build
-is backed up at `~/inference/scream-m5n-prod-backup-avx2-20270101T041902Z`.
-On restart both cards' CPU self-tests passed (116 and 94 us a half, 9 threads,
-`30720 of 30720 numbers with the card's bits`), `/health` returned 200, the
-model reported `loaded`, and the gateway advertised it available. A live
-`short_code_greedy` smoke request matched the production baseline's content
-and reasoning SHA-256 exactly at 123.2 tok/s decode. A full three-load
-benchmark of the deployed production unit then confirmed the figures above,
-and the service was left freshly restarted, active, `loaded`, and advertised
-available by the gateway.
+applied on the production checkout and the engine rebuilt with `AVX2=1`
+(`M5N_CPU AVX2`); `engine-m5n/m5n` SHA-256
+`76e599bfbede583c36cb16b09dfcaa5ecd88edfed5e704eca40911de65e29eeb`, build id
+`4a598d5dc6ad301580410004aec8bd713bc29b39-fe827ab0ecde92ed`; the old build is
+backed up at `~/inference/scream-m5n-prod-backup-avx2-optin2-20270101T050830Z`.
+On restart both cards' CPU self-tests passed (111 and 128 us a half, 9 threads,
+`30720 of 30720 numbers with the card's bits`), `/health` returned 200, the model
+reported `loaded`, and the gateway advertised it available. A full three-load
+benchmark of the deployed production unit then confirmed the figures above
+and matched all baseline hashes; the service was left freshly restarted,
+active, `loaded`, and advertised available by the gateway.
 
 ## Upgrade to 5d92a633 (29 December 2026)
 

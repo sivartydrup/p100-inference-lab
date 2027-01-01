@@ -26,7 +26,8 @@ done
 build_id="$(git rev-parse HEAD)-$(cat "$deploy_dir/scream-m5n-unsloth.patch" "$deploy_dir/scream-m5n-local.patch" "$deploy_dir/scream-m5n-avx2.patch" | sha256sum | cut -c1-16)"
 stamp="$release/.m5n-build-id"
 if [ ! -x engine-m5n/m5n ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$build_id" ]; then
-    bash engine-m5n/build.sh
+    # the lab host has no AVX-512; the upstream default stays AVX-512 and AVX2 is opt-in
+    AVX2=1 bash engine-m5n/build.sh
     printf '%s\n' "$build_id" > "$stamp"
 fi
 
