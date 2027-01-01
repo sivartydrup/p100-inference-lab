@@ -432,15 +432,22 @@ applies cleanly to `4a598d5` and a clean worktree built with `AVX2=1`. It is
 deployed on production as `deploy/scream-m5n-avx2.patch` on top of the two
 lab patches.
 
-**Consolidated fork branch (2 January 2027):** branch `m5n-avx2` is now the
-single branch holding the full deployed engine tree: `4a598d5` + the AVX2
-commit (`9f641ed8d4`) + commit `e17b2d1483` (the `scream-m5n-unsloth.patch`
-and updated `scream-m5n-local.patch` changes: lab token cache, GENP suffix
-protocol and in-place id parsing, MTP defaults and `M5N_VRAM_FREE=512`,
-parallel embedding dequantisation, Q8_0 dense / `k_mvTs` / `__ldcs` paths).
-The 12 changed files on that branch are byte-identical to the production
-checkout on p100 (`ae39ca09…`, build id `4a598d5…-5c7ac22a12ff22f3`); the
-qhead experiment remains separate on `m5n-qhead` and is not deployed.
+**Fork branches (2 January 2027):** `m5n-avx2` is back to its AVX2-only
+commit (`9f641ed8d4` on `4a598d5`); the extra consolidated commit was
+removed. The work of 1–2 January lives instead on the new branch
+[`m5n-mtp-genp-embed`](https://github.com/sivartydrup/Scream-P100/tree/m5n-mtp-genp-embed)
+off fork `main` (`372df47`), with three commits: `a2aa6c6` (`M5N_VRAM_FREE=512`
+default), `6b62f83` (parallel host embedding dequantisation) and `9d193ef3`
+(GENP suffix prompts, in-place token-id parsing, full-GEN fallback, Nagle
+disabled, GENP request-log marker). It changes only five files
+(`run_server.sh`, `m5n.cu`, `q4e_serve.cpp/.hpp`, `m5n_server.py`) and does
+not carry the previously deployed AVX2 patch, tokenizer/Q8_0 lab patch, or
+`/v1/models` status patch. Its engine builds on p100 (sha256
+`c2f21a90…`); a transient server off that tree loaded the MTP head and logged
+`GENP` for both an identical prompt and an extended conversation (778 reused
++ 202 suffix read), with production restored active afterwards. The deployed
+production build still comes from `4a598d5` plus the three lab patches
+(`ae39ca09…`); qhead stays separate on `m5n-qhead`.
 
 Measured 1 January 2027 on the deployed production unit (GPU0+1 pair, PCIe
 x16 + x8) with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
