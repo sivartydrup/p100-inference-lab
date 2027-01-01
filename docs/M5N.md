@@ -334,32 +334,34 @@ applies cleanly to `4a598d5` and a clean worktree built with
 `M5N_CPU AVX2`. It is deployed on production as
 `deploy/scream-m5n-avx2.patch` on top of the two lab patches.
 
-Measured 1 January 2027 on the production GPU0+1 pair (PCIe x16 + x8) with
-the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
-`M5N_CPU=auto` (9 threads a card) and three fresh loads, against the
-production `4a598d5` + lab patches build (CPU path off) measured with the same
-protocol:
+Measured 1 January 2027 on the deployed production unit (GPU0+1 pair, PCIe
+x16 + x8) with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
+`M5N_CPU=auto` (9 threads a card) and three fresh loads on port 8093, against
+the production `4a598d5` + lab patches build (CPU path off) measured with the
+same protocol:
 
-| Test | Production `4a598d5` x16+x8 | AVX2 branch x16+x8 | Change |
+| Test | Production `4a598d5` x16+x8 | Production AVX2 x16+x8 (3 runs) | Change |
 |---|---:|---:|---:|
-| Short code, greedy decode (tok/s) | 119.74 | **122.91** | +2.7 % |
-| Short code, sampled decode (tok/s) | 131.39 | **136.50** | +3.9 % |
-| Edit whole file, prefill (tok/s) | 785.74 | **789.61** | +0.5 % |
-| Edit whole file, decode (tok/s) | 253.45 | **269.00** | +6.1 % |
-| Edit tool, multi-turn decode (tok/s) | 121.34 | **130.38** | +7.5 % |
-| Edit tool, total wall (s) | 4.57 | **4.38** | −4.3 % |
-| 34k read, prefill (tok/s) | 1,797.97 | **1,809.14** | +0.6 % |
-| 34k read, reply decode (tok/s) | 67.80 | **74.74** | +10.2 % |
-| Cached short follow-up, decode (tok/s) | 117.78 | **123.51** | +4.9 % |
-| 4k follow-up, decode (tok/s) | 73.35 | **82.23** | +12.1 % |
-| Benchmark suite wall (s) | 46.66 | **45.58** | −2.3 % |
+| Short code, greedy decode (tok/s) | 119.74 | **123.43** | +3.1 % |
+| Short code, sampled decode (tok/s) | 131.39 | **136.01** | +3.5 % |
+| Edit whole file, prefill (tok/s) | 785.74 | **789.23** | +0.4 % |
+| Edit whole file, decode (tok/s) | 253.45 | **268.70** | +6.0 % |
+| Edit tool, multi-turn decode (tok/s) | 121.34 | **130.41** | +7.5 % |
+| Edit tool, total wall (s) | 4.57 | **4.38** | −4.1 % |
+| 34k read, prefill (tok/s) | 1,797.97 | **1,804.18** | +0.3 % |
+| 34k read, reply decode (tok/s) | 67.80 | **74.49** | +9.9 % |
+| Cached short follow-up, decode (tok/s) | 117.78 | **124.37** | +5.6 % |
+| 4k follow-up, decode (tok/s) | 73.35 | **80.87** | +10.3 % |
+| Benchmark suite wall (s) | 46.66 | **45.66** | −2.1 % |
 
 All 13 content/reasoning SHA-256 hashes and the edit-tool final file SHA-256
-matched the production baseline on all three runs; both edit compile/run
-checks passed. For reference, the earlier ported `4a598d5` x8/x8 baseline
-measured 47.81 s suite wall, 246.9 tok/s edit decode and 67.43 tok/s 34k reply
-decode, so AVX2 lifts the mixed pair across all tests and extends its lead
-over x8.
+matched the production baseline on all three production runs; both edit
+compile/run checks passed. The earlier three staged AVX2 runs measured 45.58 s
+suite wall, and their per-test means stayed within 1.7 % of the deployed
+production means on every test, confirming the staging results. For reference,
+the earlier ported `4a598d5` x8/x8 baseline measured 47.81 s suite wall, 246.9
+tok/s edit decode and 67.43 tok/s 34k reply decode, so AVX2 lifts the mixed
+pair across all tests and extends its lead over x8.
 
 The one-run tuning screen showed 5 threads a card was too few (edit decode
 248.9, tool 121.0, 34k reply 67.45, suite 46.80 s); 7 threads (265.5, 130.8,
@@ -378,7 +380,10 @@ On restart both cards' CPU self-tests passed (116 and 94 us a half, 9 threads,
 `30720 of 30720 numbers with the card's bits`), `/health` returned 200, the
 model reported `loaded`, and the gateway advertised it available. A live
 `short_code_greedy` smoke request matched the production baseline's content
-and reasoning SHA-256 exactly at 123.2 tok/s decode.
+and reasoning SHA-256 exactly at 123.2 tok/s decode. A full three-load
+benchmark of the deployed production unit then confirmed the figures above,
+and the service was left freshly restarted, active, `loaded`, and advertised
+available by the gateway.
 
 ## Upgrade to 5d92a633 (29 December 2026)
 
