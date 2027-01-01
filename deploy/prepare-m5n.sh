@@ -17,7 +17,7 @@ command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || {
     echo "ffmpeg and ffprobe are required in PATH (install the ffmpeg package) for WebP images" >&2
     exit 1
 }
-test "$(git rev-parse HEAD)" = 5d92a63336242bdd98d2914f59cfeef54f727c50
+test "$(git rev-parse HEAD)" = 4a598d5dc6ad301580410004aec8bd713bc29b39
 for patch in scream-m5n-unsloth.patch scream-m5n-local.patch; do
     if ! git apply --reverse --check "$deploy_dir/$patch" 2>/dev/null; then
         git apply "$deploy_dir/$patch"

@@ -26,7 +26,7 @@ the CPU `m5n_vis` path.
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-m5n` at `5d92a63336242bdd98d2914f59cfeef54f727c50` |
+| Pinned upstream checkout | `~/inference/scream-m5n` at `4a598d5dc6ad301580410004aec8bd713bc29b39` |
 | Engine binary | `~/inference/scream-m5n/engine-m5n/m5n` |
 | Tokenizer and picture encoder | `~/inference/scream-m5n/engine-m5n/serve/m5n_tok`, `m5n_vis` |
 | llama.cpp helper build | `~/inference/scream-m5n/llama.cpp` at `b8cf501a3b19f7c474770e1af8dc87d58af4f9de` |
@@ -34,6 +34,10 @@ the CPU `m5n_vis` path.
 | Models | `~/inference/scream-m5n-256k/models` (two UD-Q8_K_XL shards and `mmproj-F16.gguf`) |
 | Private key and profile | `~/inference/scream-m5n-256k/inference-key`, `profile.json` |
 | Unit | `~/.config/systemd/user/p100-lab-scream-m5n.service` |
+
+The shared `gpu-engine-idle.sh` guard requires at least two GPUs and that
+every present GPU is idle (at least 14 GiB free) and below 75 °C; it accepts
+this host's three P100s.
 
 `deploy/scream-m5n-unsloth.patch` makes `/v1/models` report `unloaded` until
 the engine is ready. Upstream main already treats a missing
@@ -52,11 +56,18 @@ measurably slower on this upload. The unit enables `M5N_Q8_W=1`; because the
 Unsloth upload has BF16 dense matrices, this is where much of the writing
 speed comes from. The unit example also pins `M5N_MTP=0` and `M5N_SHORT=0`.
 
+The pinned upstream tree also includes its 29–31 December M5N work:
+404 Engine-style writing kernels, joined launches, batched window attention,
+private expert pages, the `M5N_COLD` expert-retention policy, and
+processor-computed missing experts (`M5N_CPU`). This host's Xeon E5-2698 v4
+has no AVX-512, so `M5N_CPU` disables itself and missing experts remain on
+the PCIe path.
+
 ## Prepare and deploy
 
 ```bash
 git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-m5n
-git -C ~/inference/scream-m5n checkout --detach 5d92a63336242bdd98d2914f59cfeef54f727c50
+git -C ~/inference/scream-m5n checkout --detach 4a598d5dc6ad301580410004aec8bd713bc29b39
 mkdir -p ~/inference/scream-m5n-lab-install
 cp deploy/prepare-m5n.sh deploy/scream-m5n-unsloth.patch \
    deploy/scream-m5n-local.patch \
@@ -83,8 +94,8 @@ up the checkout's local changes and unit, stage the updated
 `prepare-m5n.sh`, both patches and the unit example as above, then:
 
 ```bash
-git -C ~/inference/scream-m5n fetch origin 5d92a63336242bdd98d2914f59cfeef54f727c50
-git -C ~/inference/scream-m5n checkout --detach 5d92a63336242bdd98d2914f59cfeef54f727c50
+git -C ~/inference/scream-m5n fetch origin 4a598d5dc6ad301580410004aec8bd713bc29b39
+git -C ~/inference/scream-m5n checkout --detach 4a598d5dc6ad301580410004aec8bd713bc29b39
 bash ~/inference/scream-m5n-lab-install/prepare-m5n.sh
 ```
 
@@ -272,6 +283,39 @@ from simultaneous dispatch at 1M:
 `MemoryMax=92G`, raised from 64G. The measurements above were taken with
 64G; 1M-context sessions with parked conversations reached the 64G cgroup
 cap and were OOM-killed, so the unit now leaves 28 GiB more headroom.
+
+## Port to 4a598d5 (upstream 31 December 2026; deployed 1 January 2027)
+
+Production runs upstream `4a598d5dc6ad301580410004aec8bd713bc29b39` with both
+lab patches. The pinned tree brings the upstream 29–31 December M5N work:
+404 Engine-style writing kernels, joined launches, batched window attention,
+private expert pages, the `M5N_COLD` expert-retention policy, and
+processor-computed missing experts (`M5N_CPU`). This host has no AVX-512, so
+`M5N_CPU` logs that missing experts remain on PCIe.
+
+Measured 1 January 2027 with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`,
+`M5N_SHORT=0`, production server defaults and three fresh loads per build.
+After the third P100 was installed, GPU1 and GPU2 trained at PCIe Gen3 x8, so
+both builds were measured on that x8 pair:
+
+| Test | Old `5d92a633`, x8 | Ported `4a598d5`, x8 | Change |
+|---|---:|---:|---:|
+| Short code, greedy decode (tok/s) | 104.0 | **118.6** | +14.1 % |
+| Short code, sampled decode (tok/s) | 104.8 | **130.6** | +24.7 % |
+| Edit whole file, prefill (tok/s) | 762.7 | 777.8 | +2.0 % |
+| Edit whole file, decode (tok/s) | 189.0 | **246.9** | +30.6 % |
+| Edit tool, multi-turn decode (tok/s) | 104.1 | **120.2** | +15.5 % |
+| 34k read, prefill (tok/s) | 1,747.5 | 1,739.6 | −0.5 % |
+| 34k read, reply decode (tok/s) | 61.36 | **67.43** | +9.9 % |
+| Benchmark suite wall (s) | 51.55 | **47.81** | −7.3 % |
+
+Greedy, edit and long-read content/reasoning hashes stayed identical, and
+both edit tests passed; `short_code_sampled` changed because upstream
+`Q4E_COUPLE=1` couples sampled noise with draft predictions (same
+probabilities, different words for a fixed seed). The whole suite improved
+7.3 % on x8, but prefill and long-context decode remain x8-limited; moving
+the third card to `PCIE_3` to restore two x16 links is still the next
+hardware step.
 
 ## Upgrade to 5d92a633 (29 December 2026)
 
