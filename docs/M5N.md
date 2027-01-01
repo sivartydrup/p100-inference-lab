@@ -60,8 +60,10 @@ The pinned upstream tree also includes its 29–31 December M5N work:
 404 Engine-style writing kernels, joined launches, batched window attention,
 private expert pages, the `M5N_COLD` expert-retention policy, and
 processor-computed missing experts (`M5N_CPU`). This host's Xeon E5-2698 v4
-has no AVX-512, so `M5N_CPU` disables itself and missing experts remain on
-the PCIe path.
+has no AVX-512, so upstream's AVX-512 `M5N_CPU` path disables itself on this
+machine. `deploy/scream-m5n-avx2.patch` adds the AVX2 implementation from the
+fork branch [`m5n-cpu-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-cpu-avx2)
+so the processor path runs here with 9 threads a card.
 
 ## Prepare and deploy
 
@@ -70,7 +72,7 @@ git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-m5n
 git -C ~/inference/scream-m5n checkout --detach 4a598d5dc6ad301580410004aec8bd713bc29b39
 mkdir -p ~/inference/scream-m5n-lab-install
 cp deploy/prepare-m5n.sh deploy/scream-m5n-unsloth.patch \
-   deploy/scream-m5n-local.patch \
+   deploy/scream-m5n-local.patch deploy/scream-m5n-avx2.patch \
    deploy/p100-lab-scream-m5n.service.example \
    deploy/install-m5n-host.py deploy/engine-agent/m5n-256k.profile.json \
    ~/inference/scream-m5n-lab-install/
@@ -79,7 +81,7 @@ cp ~/inference/scream-m5n-lab-install/p100-lab-scream-m5n.service.example \
    ~/.config/systemd/user/p100-lab-scream-m5n.service
 ```
 
-Preparation applies both patches, builds `engine-m5n`, pins and builds
+Preparation applies all three patches, builds `engine-m5n`, pins and builds
 llama.cpp for the CPU tokenizer/vision helpers (the 27 December `m5n_tok`
 uses `std::thread`, so its compile line adds `-pthread`), downloads and
 verifies the unsloth shards and projector, creates a private key and writes
@@ -91,7 +93,7 @@ disk for the model files and 64 GB of RAM while the engine is loaded.
 
 To move an existing 1M installation to a newer pinned upstream revision, back
 up the checkout's local changes and unit, stage the updated
-`prepare-m5n.sh`, both patches and the unit example as above, then:
+`prepare-m5n.sh`, all three patches and the unit example as above, then:
 
 ```bash
 git -C ~/inference/scream-m5n fetch origin 4a598d5dc6ad301580410004aec8bd713bc29b39
@@ -99,7 +101,7 @@ git -C ~/inference/scream-m5n checkout --detach 4a598d5dc6ad301580410004aec8bd71
 bash ~/inference/scream-m5n-lab-install/prepare-m5n.sh
 ```
 
-`prepare-m5n.sh` re-applies both patches, sees the changed build id in
+`prepare-m5n.sh` re-applies all three patches, sees the changed build id in
 `~/.m5n-build-id`, rebuilds `m5n`, and recompiles `m5n_tok` with `-pthread`
 (for the 27 December tokenizer cache). If the unit file changes, install the
 new unit and run `deploy/update-m5n-metadata.py` as root so the sealed agent
@@ -286,13 +288,13 @@ cap and were OOM-killed, so the unit now leaves 28 GiB more headroom.
 
 ## Port to 4a598d5 (upstream 31 December 2026; deployed 1 January 2027)
 
-Production runs upstream `4a598d5dc6ad301580410004aec8bd713bc29b39` with both
-lab patches. The pinned tree brings the upstream 29–31 December M5N work:
+Production runs upstream `4a598d5dc6ad301580410004aec8bd713bc29b39` with the
+three lab patches. The pinned tree brings the upstream 29–31 December M5N work:
 404 Engine-style writing kernels, joined launches, batched window attention,
 private expert pages, the `M5N_COLD` expert-retention policy, and
 processor-computed missing experts (`M5N_CPU`). This host has no AVX-512, so
-production's `M5N_CPU` logs that missing experts remain on PCIe; the AVX2 fork
-branch below enables the processor path on this host.
+the measurements below initially ran with `M5N_CPU` disabled; the AVX2 patch
+section below enables the processor path on this host.
 
 Measured 1 January 2027 with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`,
 `M5N_SHORT=0`, production server defaults and three fresh loads per build.
@@ -321,7 +323,7 @@ hardware step.
 ## AVX2 CPU experts (fork branch `m5n-cpu-avx2`, 1 January 2027)
 
 The host Xeon E5-2698 v4 has AVX2, FMA and BMI2 but no AVX-512, so the
-upstream `M5N_CPU` path stays off on this machine. The fork branch
+upstream `M5N_CPU` path stays off on an unpatched tree. The fork branch
 [`m5n-cpu-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-cpu-avx2)
 (commit `8d6b5b3b7b`, based on `4a598d5`) adds an AVX2 implementation of
 `engine-m5n/src/m5n_cpu.cpp`, selects it in `build.sh` when the build host
@@ -329,7 +331,8 @@ lacks AVX-512 (`AVX2=1`/`AVX2=0` override), and uses 9 threads a card for
 `M5N_CPU=auto` on AVX2 (5 on AVX-512). The AVX2 startup self-test passed with
 30,720 of 30,720 numbers matching each card's bits on every run. The patch
 applies cleanly to `4a598d5` and a clean worktree built with
-`M5N_CPU AVX2`.
+`M5N_CPU AVX2`. It is deployed on production as
+`deploy/scream-m5n-avx2.patch` on top of the two lab patches.
 
 Measured 1 January 2027 on the production GPU0+1 pair (PCIe x16 + x8) with
 the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
@@ -365,8 +368,17 @@ The one-run tuning screen showed 5 threads a card was too few (edit decode
 one). `M5N_CPU_SLOW=0` and `M5N_CPU_BUS=0` raised 34k reply decode to
 74.6–78.2 tok/s in the screen, with tool decode 128.6–129.2 tok/s and suite
 wall 45.66–45.85 s, within noise of the defaults; they remain optional knobs.
-Production stayed on its existing `4a598d5` binary and was restored
-active/ready after every benchmark window.
+**Production deployment (1 January 2027):** `deploy/scream-m5n-avx2.patch` is
+applied on the production checkout and the engine rebuilt (`M5N_CPU AVX2`)
+with `engine-m5n/m5n` SHA-256
+`3274a3fae0ba6805ba023f46989436b4369142d4e28933cd3e166e1895e15e8a` and build
+id `4a598d5dc6ad301580410004aec8bd713bc29b39-071a1e094218dca7`; the old build
+is backed up at `~/inference/scream-m5n-prod-backup-avx2-20270101T041902Z`.
+On restart both cards' CPU self-tests passed (116 and 94 us a half, 9 threads,
+`30720 of 30720 numbers with the card's bits`), `/health` returned 200, the
+model reported `loaded`, and the gateway advertised it available. A live
+`short_code_greedy` smoke request matched the production baseline's content
+and reasoning SHA-256 exactly at 123.2 tok/s decode.
 
 ## Upgrade to 5d92a633 (29 December 2026)
 
