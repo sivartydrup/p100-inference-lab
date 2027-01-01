@@ -291,7 +291,8 @@ lab patches. The pinned tree brings the upstream 29–31 December M5N work:
 404 Engine-style writing kernels, joined launches, batched window attention,
 private expert pages, the `M5N_COLD` expert-retention policy, and
 processor-computed missing experts (`M5N_CPU`). This host has no AVX-512, so
-`M5N_CPU` logs that missing experts remain on PCIe.
+production's `M5N_CPU` logs that missing experts remain on PCIe; the AVX2 fork
+branch below enables the processor path on this host.
 
 Measured 1 January 2027 with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`,
 `M5N_SHORT=0`, production server defaults and three fresh loads per build.
@@ -316,6 +317,56 @@ probabilities, different words for a fixed seed). The whole suite improved
 7.3 % on x8, but prefill and long-context decode remain x8-limited; moving
 the third card to `PCIE_3` to restore two x16 links is still the next
 hardware step.
+
+## AVX2 CPU experts (fork branch `m5n-cpu-avx2`, 1 January 2027)
+
+The host Xeon E5-2698 v4 has AVX2, FMA and BMI2 but no AVX-512, so the
+upstream `M5N_CPU` path stays off on this machine. The fork branch
+[`m5n-cpu-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-cpu-avx2)
+(commit `8d6b5b3b7b`, based on `4a598d5`) adds an AVX2 implementation of
+`engine-m5n/src/m5n_cpu.cpp`, selects it in `build.sh` when the build host
+lacks AVX-512 (`AVX2=1`/`AVX2=0` override), and uses 9 threads a card for
+`M5N_CPU=auto` on AVX2 (5 on AVX-512). The AVX2 startup self-test passed with
+30,720 of 30,720 numbers matching each card's bits on every run. The patch
+applies cleanly to `4a598d5` and a clean worktree built with
+`M5N_CPU AVX2`.
+
+Measured 1 January 2027 on the production GPU0+1 pair (PCIe x16 + x8) with
+the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
+`M5N_CPU=auto` (9 threads a card) and three fresh loads, against the
+production `4a598d5` + lab patches build (CPU path off) measured with the same
+protocol:
+
+| Test | Production `4a598d5` x16+x8 | AVX2 branch x16+x8 | Change |
+|---|---:|---:|---:|
+| Short code, greedy decode (tok/s) | 119.74 | **122.91** | +2.7 % |
+| Short code, sampled decode (tok/s) | 131.39 | **136.50** | +3.9 % |
+| Edit whole file, prefill (tok/s) | 785.74 | **789.61** | +0.5 % |
+| Edit whole file, decode (tok/s) | 253.45 | **269.00** | +6.1 % |
+| Edit tool, multi-turn decode (tok/s) | 121.34 | **130.38** | +7.5 % |
+| Edit tool, total wall (s) | 4.57 | **4.38** | −4.3 % |
+| 34k read, prefill (tok/s) | 1,797.97 | **1,809.14** | +0.6 % |
+| 34k read, reply decode (tok/s) | 67.80 | **74.74** | +10.2 % |
+| Cached short follow-up, decode (tok/s) | 117.78 | **123.51** | +4.9 % |
+| 4k follow-up, decode (tok/s) | 73.35 | **82.23** | +12.1 % |
+| Benchmark suite wall (s) | 46.66 | **45.58** | −2.3 % |
+
+All 13 content/reasoning SHA-256 hashes and the edit-tool final file SHA-256
+matched the production baseline on all three runs; both edit compile/run
+checks passed. For reference, the earlier ported `4a598d5` x8/x8 baseline
+measured 47.81 s suite wall, 246.9 tok/s edit decode and 67.43 tok/s 34k reply
+decode, so AVX2 lifts the mixed pair across all tests and extends its lead
+over x8.
+
+The one-run tuning screen showed 5 threads a card was too few (edit decode
+248.9, tool 121.0, 34k reply 67.45, suite 46.80 s); 7 threads (265.5, 130.8,
+73.34, 45.66 s) and 9 threads (268.5, 130.4, 74.14, 45.70 s) were close, so
+`auto` uses 9 on this 10-core-per-card split (capped to the card's cores minus
+one). `M5N_CPU_SLOW=0` and `M5N_CPU_BUS=0` raised 34k reply decode to
+74.6–78.2 tok/s in the screen, with tool decode 128.6–129.2 tok/s and suite
+wall 45.66–45.85 s, within noise of the defaults; they remain optional knobs.
+Production stayed on its existing `4a598d5` binary and was restored
+active/ready after every benchmark window.
 
 ## Upgrade to 5d92a633 (29 December 2026)
 
