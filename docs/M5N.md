@@ -12,11 +12,12 @@ The profile uses Unsloth's `UD-Q8_K_XL` GGUF of
 `NemoChonk-Nano-95B-A7B-Preview` and Unsloth's `mmproj-F16.gguf` projector.
 Despite the name, the shards contain MXFP4 routed experts and BF16 dense
 matrices with F32 small tensors; that is the layout `engine-m5n` loads. The
-main file has no MTP block (no `mtp`/`nextn` tensors in its GGUF), so the
-engine runs with MTP off; the lab patch pins `M5N_MTP=0` in `run_server.sh`
-and the unit example now that upstream defaults it on. It also pins
-`M5N_SHORT=0`; see the upgrade measurements below for why. The host profile
-uses the full 1,048,576-token
+main file has no MTP block (no `mtp`/`nextn` tensors in its GGUF); the lab
+fetches ggml-org's `mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` beside the
+model and the engine reads it as this model's MTP draft head (`M5N_MTP=1` in
+`run_server.sh`; see [MTP head and VRAM reserve](#mtp-head-vram-reserve-and-suffix-prompts-1-january-2027)).
+It also pins `M5N_SHORT=0`; see the upgrade measurements below for why. The
+host profile uses the full 1,048,576-token
 context; see
 [Context limit](#context-limit-and-memory-tradeoff) for the memory tradeoff.
 On upstream main the cards encode pictures by default; `--vis-on cpu` keeps
@@ -31,7 +32,7 @@ the CPU `m5n_vis` path.
 | Tokenizer and picture encoder | `~/inference/scream-m5n/engine-m5n/serve/m5n_tok`, `m5n_vis` |
 | llama.cpp helper build | `~/inference/scream-m5n/llama.cpp` at `b8cf501a3b19f7c474770e1af8dc87d58af4f9de` |
 | Profile directory | `~/inference/scream-m5n-256k` |
-| Models | `~/inference/scream-m5n-256k/models` (two UD-Q8_K_XL shards and `mmproj-F16.gguf`) |
+| Models | `~/inference/scream-m5n-256k/models` (two UD-Q8_K_XL shards, `mmproj-F16.gguf`, ggml-org `mtp-…-MXFP4.gguf` and its `mtp-<model file name>.gguf` symlink) |
 | Private key and profile | `~/inference/scream-m5n-256k/inference-key`, `profile.json` |
 | Unit | `~/.config/systemd/user/p100-lab-scream-m5n.service` |
 
@@ -48,13 +49,19 @@ changes the loader.
 pinned upstream tree: the server's prefix prompt/CSV token cache (including
 the bounded per-special-token piece cache for forked or edited prompts), the
 opt-in BF16-to-Q8_0 dense load (`M5N_Q8_W=1`), the `k_mvTs` all-rows-in-bounds
-kernel path, and `__ldcs` streaming weight loads. It also keeps
-`run_server.sh`'s `M5N_MTP` default at 0 (upstream turned it on) because this
-upload has no MTP tensors, and sets `M5N_SHORT=0` because upstream's 27
-December short-turn reader leaves the following long request's decode
-measurably slower on this upload. The unit enables `M5N_Q8_W=1`; because the
-Unsloth upload has BF16 dense matrices, this is where much of the writing
-speed comes from. The unit example also pins `M5N_MTP=0` and `M5N_SHORT=0`.
+kernel path, and `__ldcs` streaming weight loads. It also sets
+`run_server.sh`'s `M5N_MTP` default to 1 (the ggml-org MTP head is fetched
+beside the model), `M5N_VRAM_FREE=512` (the MTP head's weights cost ~105
+expert slots; this reserve buys 243 back), and `M5N_SHORT=0` because
+upstream's 27 December short-turn reader leaves the following long request's
+decode measurably slower on this upload. It adds the GENP suffix protocol to
+`q4e_serve.cpp` (in-place token-id parsing; the server sends only the appended
+token suffix when a prompt extends one already sent to the engine, with a
+full-prompt retry if the engine no longer holds the base), and parallelises
+the host token-embedding dequantisation of prompt groups. The unit enables
+`M5N_Q8_W=1`; because the Unsloth upload has BF16 dense matrices, this is
+where much of the writing speed comes from. The unit example leaves MTP and
+the VRAM reserve to `run_server.sh`.
 
 The pinned upstream tree also includes its 29–31 December M5N work:
 404 Engine-style writing kernels, joined launches, batched window attention,
@@ -86,7 +93,9 @@ cp ~/inference/scream-m5n-lab-install/p100-lab-scream-m5n.service.example \
 Preparation applies all three patches, builds `engine-m5n` with `AVX2=1`, pins and builds
 llama.cpp for the CPU tokenizer/vision helpers (the 27 December `m5n_tok`
 uses `std::thread`, so its compile line adds `-pthread`), downloads and
-verifies the unsloth shards and projector, creates a private key and writes
+verifies the unsloth shards and projector plus ggml-org's MTP head
+(`mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf`, linked beside the model as
+`mtp-<model file name>.gguf`), creates a private key and writes
 `profile.json`. It needs CUDA 12.8, g++-13, CMake, `ffmpeg`/`ffprobe` in
 `PATH` (for WebP pictures; PNG/JPEG decode without it), about 60 GB of free
 disk for the model files and 64 GB of RAM while the engine is loaded.
@@ -321,6 +330,91 @@ probabilities, different words for a fixed seed). The whole suite improved
 7.3 % on x8, but prefill and long-context decode remain x8-limited; moving
 the third card to `PCIE_3` to restore two x16 links is still the next
 hardware step.
+
+## MTP head, VRAM reserve and suffix prompts (1 January 2027)
+
+The Unsloth upload has no MTP block; ggml-org's re-upload ships the MTP head
+as its own `mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (3,530,462,432 B,
+sha256 `36ce093d…`). `prepare-m5n.sh` fetches and verifies it into the models
+directory and links it as `mtp-<model file name>.gguf`, which `mtp_beside`
+in `m5n.cu` finds without an environment override. `run_server.sh` now
+defaults `M5N_MTP=1`; with `M5N_MTP_TOKENS=serve/mtp_tokens.bin` the engine
+loads the head and verifies every draft in a window (exact outputs). It also
+defaults `M5N_VRAM_FREE=512`: the MTP head adds 0.16 GiB of dense weights and
+its own expert halves in the shared cache, which cost 105 of 7676 expert
+slots per card; the smaller reserve buys 243 slots back (7814 total, +138
+over the pre-MTP production build). `M5N_SHORT` stays 0.
+
+Measured 1 January 2027 with the production build and 3-run fresh-load
+baseline (`results/avx2/production-avx2-run1..3.json`), `MTP` = the MTP head
+alone (3 runs), `MTP+VF512` = the same with `M5N_VRAM_FREE=512` (2 runs):
+
+| Test | Baseline (`M5N_MTP=0`, 900 MiB) | MTP | MTP+VF512 |
+|---|---:|---:|---:|
+| Short code greedy decode (tok/s) | 122.6 | 164.9 | **172.9** |
+| Short code greedy wall (s) | 5.93 | 4.85 | **4.69** |
+| Short code sampled decode (tok/s) | 136.2 | 185.4 | **191.4** |
+| Edit whole file prefill (tok/s) | 786.4 | 747.3 | **776.1** |
+| Edit whole file decode (tok/s) | 268.6 | 263.3 | **271.7** |
+| Edit whole file wall (s) | 6.32 | 6.49 | **6.27** |
+| Edit tool wall (s) | 4.40 | 4.29 | **4.13** |
+| Long read (34k) prefill (tok/s) | 1796.2 | 1791.3 | 1783.1 |
+| Long read reply decode (tok/s) | 74.1 | 81.1 | **83.2** |
+| Long follow-up small decode (tok/s) | 122.2 | 144.9 | **153.4** |
+| Long follow-up small wall (s) | 0.843 | 0.777 | **0.720** |
+| Long follow-up 4k prefill (tok/s) | 1227.1 | 1188.2 | **1224.0** |
+| Long follow-up 4k wall (s) | 4.74 | 4.87 | **4.72** |
+
+All 14 MTP+VF512 runs' 7-test content/reasoning/final-file hashes matched the
+baseline exactly, as did the 21 MTP-only hashes (3 runs). Expert slots:
+7676 baseline, 7571 MTP alone, **7814 MTP+VF512** per card (54.5 % empty
+context, 40.9 % full). The MTP head drafts from 65,536 common tokens; in the
+short-code greedy test it stood 289/371 drafts (78 %) and raised decode from
+122.6 to ~173 tok/s.
+
+**Suffix protocol and in-place token parsing** (`deploy/scream-m5n-local.patch`,
+`q4e_serve.cpp` / `m5n_server.py`): `parse_ids_csv` replaces
+`split_commas` + `strtoll` per token (4.6 ms for 34k ids, 10.9 ms for 100k
+before). The server now sends `GENP <max_new> rid=<n> base=<rid> nbase=<n>
+<suffix ids>` when a prompt extends one already sent under `rid`: the engine
+keeps the last 8 prompts' ids (≤4M ids) and reconstructs the prefix; the
+server falls back to a full `GEN` (and the engine answers `ERR GENP: unknown
+base`) if the base was evicted. Server request logs mark such requests
+`GENP`. `H.disable_nagle_algorithm = True` avoids Nagle/delayed-ACK stalls on
+SSE events. Measured on a live request: tokenization of the appended suffix
+stays 2–10 ms; the engine's prompt-line parse is no longer linear in the whole
+prompt.
+
+**Prompt embedding dequantisation** (`m5n.cu` `run_group`/`set_chunk_emb`):
+the host's Q8_0 token-table widening (`emb_f32`, measured 5.8 µs/token
+single-threaded = 142 ms for a 24,576-token group) now runs over the existing
+`parallel_rows` pool; 24k tokens fill in ~34 ms on 8 threads. This is
+bit-identical (same values, disjoint rows).
+
+**CPU-split prefill was rejected**: computing missing prefill experts on the
+host CPU would mix f32 host expert arithmetic into the FP16 prefill path
+(`k_moe_up64l`/`k_moe_dns` accumulate in `__hfma2` half2 chains). A probe with
+`M5N_PF_MOEH=0` (f32 prompt experts in the same FP16 read) changed
+`short_code_greedy` content/reasoning hashes (`7c975686/793a438e` →
+`21f29a51/02fbd9f2`) and `long_read` reasoning (`cb52a671` → `307b12c9`), so
+any mixed-precision prefill path would break the exact-output guarantee this
+lab tests; it is not enabled. The bit-exact prefill parallel work shipped is
+the host embedding dequantisation above.
+
+**Deployment (1 January 2027):** production was rebuilt from the updated
+three patches (build id
+`4a598d5dc6ad301580410004aec8bd713bc29b39-5c7ac22a12ff22f3`, engine sha256
+`ae39ca0975d17341be97a99afbdd4e385d384fa089b8781dc3d45195d2da2d1b`), the MTP
+file was installed in the models directory and linked beside the model, and
+the unit was restarted. Startup logged `the MTP layer from … when the model
+lacks one`, `the MTP head drafts from 65536 common tokens`, `7814 expert
+slots` per card, the `30720 of 30720` CPU self-test on both cards and `drafts
+in windows of up to 4 tokens: from the conversation and from the MTP head`.
+A full live suite run then matched all seven baseline output hashes and logged
+`GENP` on all four follow-up requests (172.5 tok/s short-code greedy decode,
+192.3 sampled, 270.5 edit decode, 1801.7 tok/s 34k prefill, 0.74 s small
+follow-up wall); the service was left active, loaded and advertised available
+by the gateway.
 
 ## AVX2 CPU experts (fork branch `m5n-avx2`, 1 January 2027)
 

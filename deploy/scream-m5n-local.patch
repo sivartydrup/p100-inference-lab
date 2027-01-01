@@ -1,8 +1,16 @@
 diff --git a/engine-m5n/serve/m5n_server.py b/engine-m5n/serve/m5n_server.py
-index 6ddf76d..d0fdaa7 100644
+index 6ddf76d..aec0ad4 100644
 --- a/engine-m5n/serve/m5n_server.py
 +++ b/engine-m5n/serve/m5n_server.py
-@@ -200,17 +200,84 @@ def _pdeath():
+@@ -43,6 +43,7 @@ import time
+ import uuid
+ import hashlib
+ import tempfile
++import itertools
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ 
+ def ctx_arg(s):
+@@ -200,17 +201,94 @@ def _pdeath():
  
  
  class Tok:
@@ -20,7 +28,7 @@ index 6ddf76d..d0fdaa7 100644
 +        self.clk = threading.Lock()
 +        self.piece_cache = {}
 +        self.piece_chars = 0
-+        self.prompts = []          # (text, n, csv, bos), least recently used first
++        self.prompts = []          # (text, n, csv, bos, rid), least recently used first
 +        self.prompt_ids_n = 0
 +        self.specials = None
 +        self.spec_re = None
@@ -72,29 +80,38 @@ index 6ddf76d..d0fdaa7 100644
 -    def ids(self, text, bos):
 -        s = self.csv(text, bos)[1]
 -        return [int(x) for x in s.split(b",")] if s else []
--
--    def csv(self, text, bos):
--        """The text's token ids as the engine's GEN line takes them: (how many, b"ID,ID,..."). 27 Dec: m5n_tok keeps the ids of the pieces it has
--        seen, and nothing here goes over them one by one (a 25k prompt of a running conversation: 150-300 ms -> a few)."""
-+    def _remember(self, text, n, csv, bos):
++    def _remember(self, text, n, csv, bos, rid=0):
 +        if self._tail_special(text) is None:
 +            return
++        old = 0
 +        for i, e in enumerate(self.prompts):
 +            if e[0] == text:
++                old = e[4]
 +                self.prompts.pop(i)
 +                self.prompt_ids_n -= e[1]
 +                break
-+        self.prompts.append((text, n, csv, bos))
++        self.prompts.append((text, n, csv, bos, rid or old))
 +        self.prompt_ids_n += n
 +        while len(self.prompts) > 1 and (len(self.prompts) > self.MAX_PROMPT_ENTRIES or self.prompt_ids_n > self.MAX_PROMPT_IDS):
 +            e = self.prompts.pop(0)
 +            self.prompt_ids_n -= e[1]
 +
++    def mark_sent(self, text, rid):
++        """The engine keeps this request's ids under rid (GENP); record it for the prompt entry it tokenized."""
++        with self.clk:
++            for i, e in enumerate(self.prompts):
++                if e[0] == text:
++                    self.prompts[i] = (e[0], e[1], e[2], e[3], rid)
++                    return
+ 
+-    def csv(self, text, bos):
+-        """The text's token ids as the engine's GEN line takes them: (how many, b"ID,ID,..."). 27 Dec: m5n_tok keeps the ids of the pieces it has
+-        seen, and nothing here goes over them one by one (a 25k prompt of a running conversation: 150-300 ms -> a few)."""
 +    def _raw_csv(self, text, bos):
          b = text.encode("utf-8")
          with self.lock:
              if self.p is None or self.p.poll() is not None:
-@@ -234,6 +301,77 @@ class Tok:
+@@ -234,6 +312,83 @@ class Tok:
              raise RuntimeError("m5n_tok: " + b" ".join(ans[:8]).decode("utf-8", "replace"))
          return len(ans) - 1, b",".join(ans[1:])   # (an m5n_tok built before 27 Dec)
  
@@ -130,17 +147,22 @@ index 6ddf76d..d0fdaa7 100644
 +        return [int(x) for x in s.split(b",")] if s else []
 +
 +    def csv(self, text, bos):
-+        """The text's token ids as the engine's GEN line takes them: (how many, b"ID,ID,..."). 27 Dec: m5n_tok keeps the ids of the pieces it has
++        n, csv, _ = self.csv_ref(text, bos)
++        return n, csv
++
++    def csv_ref(self, text, bos):
++        """The text's token ids as the engine's GEN line takes them: (how many, b"ID,ID,...", ref). 27 Dec: m5n_tok keeps the ids of the pieces it has
 +        seen, and nothing here goes over them one by one (a 25k prompt of a running conversation: 150-300 ms -> a few). The server keeps
 +        the last few full prompts and their CSV too: a request that extends one tokenizes only its new suffix; a forked or edited prompt
-+        uses a bounded per-special-token piece cache, and any unusual text falls back to a raw full tokenize."""
++        uses a bounded per-special-token piece cache, and any unusual text falls back to a raw full tokenize. ref is None, or
++        (rid, nbase, suffix_csv) when the prompt extends a cached entry that was sent to the engine under rid: GENP sends only the suffix."""
 +        bos = bool(bos)
 +        if not text:
-+            return self._raw_csv(text, bos)
++            return self._raw_csv(text, bos), None
 +        with self.clk:
 +            self._cache_init()
 +            if bos and self.bos_text and text.startswith(self.bos_text):
-+                return self._raw_csv(text, bos)
++                return self._raw_csv(text, bos), None
 +            prompts = self.prompts
 +            for i in range(len(prompts) - 1, -1, -1):
 +                e = prompts[i]
@@ -149,7 +171,7 @@ index 6ddf76d..d0fdaa7 100644
 +                et = e[0]
 +                if text == et:
 +                    prompts.append(prompts.pop(i))
-+                    return e[1], e[2]
++                    return e[1], e[2], ((e[4], e[1], b"") if e[4] > 0 else None)
 +                if len(text) <= len(et) or not text.startswith(et):
 +                    continue
 +                suffix = text[len(et):]
@@ -158,38 +180,152 @@ index 6ddf76d..d0fdaa7 100644
 +                sn, scsv = self._raw_csv(suffix, False)
 +                n = e[1] + sn
 +                csv = (e[2] + b"," + scsv) if e[2] and sn and scsv else (scsv if sn else e[2])
++                rid = e[4]
 +                prompts.append(prompts.pop(i))
 +                self._remember(text, n, csv, bos)
-+                return n, csv
++                return n, csv, ((rid, e[1], scsv) if rid > 0 else None)
 +            if not prompts and not self.piece_cache:
 +                n, csv = self._raw_csv(text, bos)
 +            else:
 +                n, csv = self._pieces_csv(text, bos)
 +            if bos:
 +                self._remember(text, n, csv, bos)
-+            return n, csv
++            return n, csv, None
 +
  
  TOK = Tok()
  
+@@ -421,9 +576,10 @@ VIS = None
+ def prompt_ids(text, pics):
+     """The rendered prompt's token ids (how many, b"ID,ID,..."); with pictures also their bytes in prompt order and their keys (img_keys: a hash
+     of each picture's bytes, so a later turn's prefix matches without its rows)
+-    and the token its cells are made of."""
++    and the token its cells are made of. Also ref: (rid, nbase, suffix_csv) when the ids extend a prompt already sent under rid."""
+     if not pics:
+-        return TOK.csv(text, True), None, None, None
++        n, csv, ref = TOK.csv_ref(text, True)
++        return (n, csv), None, None, None, ref
+     if VIS is None:
+         raise ValueError("this server was started without --mmproj: no pictures")
+     pieces = IMG_RE.split(text)
+@@ -458,11 +614,12 @@ def prompt_ids(text, pics):
+         cell = b"%d" % pad
+     for at, count, post in spans:
+         ids[at] = b",".join([cell] * count + [b"%d" % t for t in post])
+-    return (n, b",".join(ids)), datas, keys, pad
++    return (n, b",".join(ids)), datas, keys, pad, None
+ 
+ # ------------------------------------------------------------------ the engine (q4e's line protocol)
+ STATE = {"ready": False, "busy": False, "n_total": 0, "n_cache": 0, "n_done": 0, "n_decoded": 0, "requests": 0, "t_start": 0.0,
+          "info": ""}
++RID_SEQ = itertools.count(1)   # a request id per engine request: the engine keeps its ids for GENP
+ TOTALS = {"prompt_tokens": 0, "prompt_seconds": 0.0, "cached_tokens": 0, "predicted": 0, "predicted_seconds": 0.0}
+ LOCK = threading.Lock()
+ 
+@@ -506,7 +663,8 @@ class Engine:
+ ENGINE = None
+ 
+ 
+-def gen_line(ids, mx, body, emb=None, keys=None, img_pad=None):
++def gen_line(ids, mx, body, emb=None, keys=None, img_pad=None, rid=None, delta=None):
++    # delta=(base_rid, nbase, suffix_csv): GENP, ids is the suffix; rid is kept by the engine for later GENP
+     kv = [f"img_keys={','.join(keys)}"] if emb else []
+     if emb and img_pad not in (None, IMG_PAD):
+         kv.append(f"img_pad={img_pad}")
+@@ -532,7 +690,16 @@ def gen_line(ids, mx, body, emb=None, keys=None, img_pad=None):
+     num("presence_penalty", "penalty_present")
+     num("repeat_last_n", "penalty_last_n", int)
+     num("seed", "seed", int)
+-    return " ".join(["GENI" if emb else "GEN", str(mx)] + kv + ([emb] if emb else [])).encode() + b" " + ids
++    if rid:
++        kv.append(f"rid={rid}")
++    if delta:
++        kv.append(f"base={delta[0]}")
++        kv.append(f"nbase={delta[1]}")
++        rest = delta[2]
++    else:
++        rest = ids
++    head = " ".join(["GENP" if delta else ("GENI" if emb else "GEN"), str(mx)] + kv + ([emb] if emb else [])).encode()
++    return head + (b" " + rest if rest else b"")
+ 
+ 
+ # ------------------------------------------------------------------ the reply: reasoning, content, tool calls
+@@ -667,6 +834,7 @@ class ChatStream:
+ 
+ class H(BaseHTTPRequestHandler):
+     protocol_version = "HTTP/1.1"
++    disable_nagle_algorithm = True   # no 40 ms Nagle/delayed-ACK stalls on the small SSE events
+ 
+     def log_message(self, *a):
+         pass
+@@ -758,7 +926,8 @@ class H(BaseHTTPRequestHandler):
+         try:
+             tools = body.get("tools") if body.get("tool_choice") != "none" else None
+             msgs, pics = take_images(body.get("messages") or [])
+-            (n_ids, ids), used, keys, img_pad = prompt_ids(render(msgs, tools, effort_of(body)), pics)
++            prompt = render(msgs, tools, effort_of(body))
++            (n_ids, ids), used, keys, img_pad, pref = prompt_ids(prompt, pics)
+         except jinja2.exceptions.TemplateError as ex:
+             return self._send(400, {"error": {"message": f"chat template: {ex}"}})
+         except ValueError as ex:
+@@ -802,7 +971,13 @@ class H(BaseHTTPRequestHandler):
+             STATE["requests"] += 1
+             if used:
+                 emb = VIS.embeddings(used, service)
+-            ENGINE.send(gen_line(ids, mx, body, emb, keys, img_pad))
++            rid = next(RID_SEQ)
++            delta = pref if (pref is not None and not used and emb is None) else None
++            full_line = gen_line(ids, mx, body, emb, keys, img_pad, rid=rid)
++            genp = delta is not None
++            ENGINE.send(gen_line(ids, mx, body, emb, keys, img_pad, rid=rid, delta=delta) if delta is not None else full_line)
++            if not used:
++                TOK.mark_sent(prompt, rid)
+             sent = True
+             pp = Parts()
+             think, content, calls = [], [], []
+@@ -820,6 +995,12 @@ class H(BaseHTTPRequestHandler):
+                         if not stream:
+                             raise
+                     continue
++                if delta is not None and (line.startswith("ERR GENP: unknown base") or line.startswith("ERR GENP: nbase=")):
++                    # the engine no longer keeps that base (more requests since): send the whole prompt
++                    print(f"m5n_server: {line}; resending the full prompt ({n_ids} tokens)", file=sys.stderr, flush=True)
++                    delta = None
++                    ENGINE.send(full_line)
++                    continue
+                 if line.startswith("T "):
+                     tok = int(line[2:])
+                     out.append(tok)
+@@ -877,7 +1058,7 @@ class H(BaseHTTPRequestHandler):
+             TOTALS["predicted"] += n
+             TOTALS["predicted_seconds"] += decode_ms / 1000
+             print(f"m5n_server: request: prompt {n_ids} tokens ({reused} reused, {read} read in {prompt_ms / 1000:.1f} s), "
+-                  f"tokenize {1000 * t_tok:.0f} ms, {n} written in {decode_ms / 1000:.1f} s ({timings['predicted_per_second']:.1f} tok/s), "
++                  f"tokenize {1000 * t_tok:.0f} ms{', GENP' if genp else ''}, {n} written in {decode_ms / 1000:.1f} s ({timings['predicted_per_second']:.1f} tok/s), "
+                   f"{len(calls)} tool calls, {fin}", file=sys.stderr, flush=True)
+             if stream:
+                 stream.event({}, finish, usage=usage, timings=timings)
 diff --git a/engine-m5n/serve/run_server.sh b/engine-m5n/serve/run_server.sh
-index f6fe33c..603155c 100755
+index f6fe33c..affd00d 100755
 --- a/engine-m5n/serve/run_server.sh
 +++ b/engine-m5n/serve/run_server.sh
-@@ -10,7 +10,10 @@ D=$(cd "$(dirname "$0")/.." && pwd)
+@@ -10,7 +10,14 @@ D=$(cd "$(dirname "$0")/.." && pwd)
  export M5N_CHUNK="${M5N_CHUNK:-4096}"
  export M5N_READ_POWER="${M5N_READ_POWER-}"
  # the MTP head's drafts, offered only when it is sure enough: the same answers, new code ~25 % faster (0: without it, 1.7 GB less RAM)
--export M5N_MTP="${M5N_MTP:-1}"
-+# (lab: the Unsloth upload has no MTP tensors, so keep it off)
-+export M5N_MTP="${M5N_MTP:-0}"
++# (lab: the Unsloth upload has no MTP tensors, so ggml-org's mtp-*.gguf goes beside the model as mtp-<model file name>.gguf, or
++#  Q4E_EXTRA_GGUF names it; verified drafts, the same replies; measured +34 % decode on new code)
+ export M5N_MTP="${M5N_MTP:-1}"
 +# (lab: 27 Dec short-turn read left the next long request's decode ~12 % slower after a short turn; keep off)
 +export M5N_SHORT="${M5N_SHORT:-0}"
++# (lab: leave 512 MiB VRAM free instead of 900: the MTP head's weights cost ~105 expert slots, this buys 243 back and more;
++#  measured with the MTP head: edit turns back to baseline, fresh decode faster again)
++export M5N_VRAM_FREE="${M5N_VRAM_FREE:-512}"
  # ... picked from the 65,536 most common tokens: a draft costs half as much (0: from the whole vocabulary; your own list: tools/mtp_tokens.py)
  export M5N_MTP_TOKENS="${M5N_MTP_TOKENS-$D/serve/mtp_tokens.bin}"
  # ... and as many as pay: what windows of 1 to 4 tokens cost on two P100 at the start, in ms (31 Dec 2026; the server measures the ones it uses, on any card)
 diff --git a/engine-m5n/src/m5n.cu b/engine-m5n/src/m5n.cu
-index 83a5c48..5305445 100644
+index 83a5c48..1569562 100644
 --- a/engine-m5n/src/m5n.cu
 +++ b/engine-m5n/src/m5n.cu
 @@ -48,6 +48,7 @@
@@ -399,7 +535,41 @@ index 83a5c48..5305445 100644
          return true;
      }
      void mvq(Card& K, const Mat16& m, const float* x, float* y, int act, int acc, cudaStream_t s) {
-@@ -5809,6 +5957,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
+@@ -4708,8 +4856,17 @@ struct Engine {
+             hembG_n = (size_t) nk * TC;
+             CK(cudaHostAlloc((void**) &hembG, hembG_n * N * 4, cudaHostAllocPortable));
+         }
+-        for (int j = 0, i = 0; j < nk; i += Ts[j], ++j)
+-            for (int t = 0; t < Ts[j]; ++t) emb_row(toks[i + t], p0 + i + t, hembG + ((size_t) j * TC + t) * N);
++        {   // the host's Q8_0 embedding dequantisation (5.8 us a token single-threaded: 142 ms for a 24k group) over the pool
++            int off = 0;
++            std::vector<int> starts((size_t) nk);
++            for (int j = 0; j < nk; ++j) starts[(size_t) j] = off, off += Ts[j];
++            parallel_rows((int64_t) nk * TC, [&](int64_t a, int64_t b) {
++                for (int64_t r = a; r < b; ++r) {
++                    const int j = (int) (r / TC), t = (int) (r % TC);
++                    if (t < Ts[j]) emb_row(toks[starts[(size_t) j] + t], p0 + starts[(size_t) j] + t, hembG + (size_t) r * N);
++                }
++            });
++        }
+         g_pool.both([&](int c) { group(c, p0, Ts, nk, head, layer_done, gs); });
+         return head ? (am[0][0] >= am[1][0] ? f2i(am[0][1]) : f2i(am[1][1])) : -1;
+     }
+@@ -4773,7 +4930,12 @@ struct Engine {
+         M.emb_f32(tok, d);
+     }
+     void set_chunk_emb(const int* toks, int p0, int T) {
+-        for (int t = 0; t < T; ++t) emb_row(toks[t], p0 + t, hembT + (size_t) t * N);
++        if (T >= 64)
++            parallel_rows(T, [&](int64_t a, int64_t b) {
++                for (int64_t t = a; t < b; ++t) emb_row(toks[t], p0 + (int) t, hembT + (size_t) t * N);
++            });
++        else
++            for (int t = 0; t < T; ++t) emb_row(toks[t], p0 + t, hembT + (size_t) t * N);
+     }
+     // both cards read toks[0 .. T) at positions p0 ..; the next greedy token after the last (head) or -1
+     int run_chunk(const int* toks, int p0, int T, bool head) {
+@@ -5809,6 +5971,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
      M.ctx = ctx;
      M.kvgrow = slots <= 0 && !(env("M5N_KVGROW") && atoi(env("M5N_KVGROW")) == 0);
      if (const char* v = env("M5N_Q8")) g_q8 = atoi(v) != 0;
@@ -469,3 +639,189 @@ index afd811e..1e86936 100644
          }
  #pragma unroll
          for (int i = 0; i < 4; ++i) {
+diff --git a/engine-m5n/src/q4e_serve.cpp b/engine-m5n/src/q4e_serve.cpp
+index 5ea27b2..cd022be 100644
+--- a/engine-m5n/src/q4e_serve.cpp
++++ b/engine-m5n/src/q4e_serve.cpp
+@@ -130,6 +130,34 @@ std::vector<std::string> split_commas(const std::string& s) {
+     return out;
+ }
+ 
++// comma-separated token ids into out: no string per id and no vector of them (a prompt line's 34k ids took 4.6 ms, 100k 10.9 ms)
++void parse_ids_csv(const std::string& cmd, const std::string& s, int vocab, std::vector<int>& out, bool allow_empty) {
++    out.clear();
++    if (s.empty()) {
++        if (!allow_empty) throw std::runtime_error(cmd + ": no token ids");
++        return;
++    }
++    size_t commas = 0;
++    for (const char ch : s) commas += ch == ',';
++    out.reserve(commas + 1);
++    const char* const base = s.c_str();
++    const char* const end = base + s.size();
++    for (const char* p = base;;) {
++        const char* q = p;
++        while (q < end && *q != ',') ++q;
++        if (q == p) throw std::runtime_error(cmd + ": token id '' is not a whole number");
++        errno = 0;
++        char* e = nullptr;
++        const long long v = std::strtoll(p, &e, 10);
++        if (errno != 0 || e != q)
++            throw std::runtime_error(cmd + ": token id '" + std::string(p, std::min<size_t>((size_t) (q - p), 40)) + "' is not a whole number");
++        if (v < 0 || v >= vocab) throw std::runtime_error(cmd + ": token id " + std::to_string(v) + " outside the vocabulary");
++        out.push_back((int) v);
++        if (q == end) break;
++        p = q + 1;
++    }
++}
++
+ // logit_bias=<id>:<bias>,... (Strata's serve/logit_bias.py; Klepet sends one of 65,929 tokens with every message): the same
+ // text as the request before is parsed once
+ std::vector<std::pair<int, float>> parse_bias(const std::string& v, int vocab) {
+@@ -420,12 +448,12 @@ struct Input {
+                 continue;
+             }
+             const std::string cmd = line.substr(0, line.find(' '));
+-            const bool request = cmd == "GEN" || cmd == "GENI" || cmd == "BGEN" || cmd == "BGENI";
++            const bool request = cmd == "GEN" || cmd == "GENI" || cmd == "GENP" || cmd == "BGEN" || cmd == "BGENI";
+             std::lock_guard<std::mutex> lk(mu);
+             long n = 0;
+             if (request) {
+                 n = ++seq;
+-                if (cmd == "GEN" || cmd == "GENI") solo_seq = n;
++                if (cmd == "GEN" || cmd == "GENI" || cmd == "GENP") solo_seq = n;
+                 else if (std::sscanf(line.c_str() + cmd.size(), " %d", &slot) == 1 && slot >= 0 && slot < MAX_SLOTS)
+                     slot_seq[slot] = n;
+             }
+@@ -532,12 +560,13 @@ GenRequest parse_gen(const std::string& line, int vocab, int img_pad, int width)
+     int request_pad = img_pad;
+     is >> cmd;
+     const bool images = cmd == "GENI" || cmd == "BGENI";
++    const bool delta = cmd == "GENP";
+     if (images && (img_pad < 0 || width <= 0)) throw std::runtime_error(cmd + ": this engine was started without --vision");
+     if (cmd == "BGEN" || cmd == "BGENI") {
+         if (!(is >> word)) throw std::runtime_error("BGEN: no slot");
+         r.slot = field_int("slot", word);
+         if (r.slot < 0 || r.slot >= MAX_SLOTS) throw std::runtime_error("BGEN: slot " + word + " outside 0.." + std::to_string(MAX_SLOTS - 1));
+-    } else if (cmd != "GEN" && cmd != "GENI") {
++    } else if (cmd != "GEN" && cmd != "GENI" && cmd != "GENP") {
+         throw std::runtime_error(cmd + ": not supported by q4e");
+     }
+     if (!(is >> word)) throw std::runtime_error("GEN: no max_new");
+@@ -573,20 +602,22 @@ GenRequest parse_gen(const std::string& line, int vocab, int img_pad, int width)
+             r.s.seed = std::stoull(v);
+         }
+         else if (k == "logit_bias") r.s.bias = parse_bias(v, vocab);
++        else if (k == "rid") r.rid = field_int(k, v);
++        else if (k == "base") r.base = field_int(k, v);
++        else if (k == "nbase") r.nbase = field_int(k, v);
+         else if (k == "prefill") throw std::runtime_error("GEN: prefill= (split serving) is not supported by q4e");
+         // the conversation cache's hints (keep, ckpt, pin), Strata's per-request tuning, logprobs: nothing in q4e to set yet;
+         // the request goes on without them (an unknown key too: said once on stderr)
+         else say_once(k, k + "= is not used by q4e: such requests go on without it");
+     }
+-    if (is >> word) throw std::runtime_error("GEN: text after the token ids");
+-    if (ids.empty()) throw std::runtime_error("GEN: no token ids");
+-    check_sampling(r.s);
+-    for (const std::string& t : split_commas(ids)) {
+-        long long v = 0;
+-        if (!whole(t, v)) throw std::runtime_error("GEN: token id '" + t.substr(0, 40) + "' is not a whole number");
+-        if (v < 0 || v >= vocab) throw std::runtime_error("GEN: token id " + t + " outside the vocabulary");
+-        r.ids.push_back((int) v);
++    if (is >> word) throw std::runtime_error(cmd + ": text after the token ids");
++    if (delta) {
++        if (r.base <= 0) throw std::runtime_error("GENP: no base=<request id>");
++        if (r.nbase < 0) throw std::runtime_error("GENP: nbase=" + std::to_string(r.nbase) + " is negative");
+     }
++    if (r.rid < 0) throw std::runtime_error(cmd + ": rid=" + std::to_string(r.rid) + " is negative");
++    check_sampling(r.s);
++    parse_ids_csv(cmd, ids, vocab, r.ids, delta);
+     if (images && (request_pad < 0 || request_pad >= vocab))
+         throw std::runtime_error(cmd + ": img_pad=" + std::to_string(request_pad) + " outside the vocabulary");
+     if (images) attach_images(r, emb, img_keys, request_pad, width);
+@@ -1169,6 +1200,24 @@ int serve(ServeEngine& e, const ServeArgs& a, std::istream& in, std::FILE* out)
+         std::fprintf(stderr, "q4e serve: slot %d admitted: prompt %d = %d reused + %d read in %.0f ms; %d slots decoding\n", i, total, kept,
+                      total - kept, prompt_ms, busy);
+     };
++    // GENP: the last few requests' ids by the server's rid, so a prompt that extends one sends only its suffix. 8 prompts / 4M ids at most.
++    struct Kept {
++        int rid = 0;
++        std::vector<int> ids;
++    };
++    std::deque<Kept> kept;
++    size_t kept_n = 0;
++    const auto remember = [&](int rid, const std::vector<int>& ids) {
++        if (rid <= 0) return;
++        for (auto it = kept.begin(); it != kept.end(); ++it)
++            if (it->rid == rid) { kept_n -= it->ids.size(); kept.erase(it); break; }
++        kept.push_back(Kept{rid, ids});
++        kept_n += ids.size();
++        while (kept.size() > 8 || (kept_n > ((size_t) 4 << 20) && kept.size() > 1)) {
++            kept_n -= kept.front().ids.size();
++            kept.pop_front();
++        }
++    };
+     o.say("READY " + std::to_string(std::min(a.max_ctx, e.max_context())) + " stop");
+     const int max_ctx = std::min(a.max_ctx, e.max_context());
+     std::string line;
+@@ -1196,7 +1245,7 @@ int serve(ServeEngine& e, const ServeArgs& a, std::istream& in, std::FILE* out)
+             o.say("ERR VRAM: q4e has no elastic expert cache");
+             continue;
+         }
+-        if (cmd != "GEN" && cmd != "BGEN" && cmd != "GENI" && cmd != "BGENI") {
++        if (cmd != "GEN" && cmd != "GENP" && cmd != "BGEN" && cmd != "GENI" && cmd != "BGENI") {
+             try {
+                 if (const std::string s = e.own_command(line); !s.empty()) {
+                     o.say(s);
+@@ -1217,6 +1266,21 @@ int serve(ServeEngine& e, const ServeArgs& a, std::istream& in, std::FILE* out)
+         GenRequest r;
+         try {
+             r = parse_gen(line, e.vocab(), a.vision ? e.image_pad() : -1, a.vision ? e.image_width() : 0);
++            if (cmd == "GENP") {   // the suffix after the base request's first nbase ids
++                const Kept* b = nullptr;
++                for (const Kept& k : kept)
++                    if (k.rid == r.base) { b = &k; break; }
++                if (!b) throw std::runtime_error("GENP: unknown base " + std::to_string(r.base));
++                if (r.nbase > (int) b->ids.size())
++                    throw std::runtime_error("GENP: nbase=" + std::to_string(r.nbase) + " past base " + std::to_string(r.base) + "'s " +
++                                             std::to_string(b->ids.size()) + " ids");
++                std::vector<int> full;
++                full.reserve((size_t) r.nbase + r.ids.size());
++                full.insert(full.end(), b->ids.begin(), b->ids.begin() + r.nbase);
++                full.insert(full.end(), r.ids.begin(), r.ids.end());
++                r.ids.swap(full);
++                r.base = r.nbase = 0;   // (a plain prompt from here on)
++            }
+             if ((long) r.ids.size() + r.max_new + 8 > max_ctx) throw std::runtime_error(cmd + ": prompt + max_new exceed the context");
+         } catch (const std::exception& ex) {
+             o.say(std::string("ERR ") + ex.what());
+@@ -1232,6 +1296,7 @@ int serve(ServeEngine& e, const ServeArgs& a, std::istream& in, std::FILE* out)
+             }
+             continue;
+         }
++        if (r.rid > 0) remember(r.rid, r.ids);
+         inp->begin(seq);
+         try {
+             try {
+diff --git a/engine-m5n/src/q4e_serve.hpp b/engine-m5n/src/q4e_serve.hpp
+index 7e06f80..e04b632 100644
+--- a/engine-m5n/src/q4e_serve.hpp
++++ b/engine-m5n/src/q4e_serve.hpp
+@@ -223,6 +223,7 @@ struct GenRequest {
+     int max_new = 0;
+     Sampling s;
+     std::vector<int> ids;
++    int rid = 0, base = 0, nbase = 0;   // rid: the server's id for these ids (kept for GENP); GENP: ids is the suffix after request base's nbase ids
+     // GENI: the pictures (rows null) and their rows, image after image; with_rows() points them in
+     std::vector<Image> images;
+     std::vector<float> img_rows;
+@@ -237,6 +238,9 @@ struct GenRequest {
+ // GEN <max_new> [key=value ...] <ids csv>, or BGEN <slot> <max_new> ...; GENI <max_new> [key=value ...] <embeddings file> <ids
+ // csv> with pictures (img_pad: the engine's default image-pad token, width: the rows' width; -1 / 0: the engine takes none).
+ // A request may override that default with img_pad=N; the server uses an unused id when the default occurs in ordinary text.
++// GENP <max_new> [key=value ...] base=<rid> nbase=<n> [<suffix ids csv>]: the prompt is the nbase first ids of the request with
++// rid=<rid> followed by the suffix (no suffix: the same ids). rid=<n> on any GEN/GENP keeps its ids for later GENP; the engine
++// answers "ERR GENP ..." when the base is unknown (the caller sends the full GEN then).
+ // Throws std::runtime_error with the reason
+ GenRequest parse_gen(const std::string& line, int vocab, int img_pad = -1, int width = 0);
+ 

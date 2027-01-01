@@ -63,7 +63,7 @@ fi
 
 base="https://huggingface.co/unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main"
 fetch() {
-    local remote="$1" name="$2" size="$3" digest="$4"
+    local remote="$1" name="$2" size="$3" digest="$4" url="${5:-$base/$1}"
     local path="$models/$name"
     if [ -f "$path" ] && [ "$(stat -c %s "$path")" = "$size" ] &&
        printf '%s  %s\n' "$digest" "$path" | sha256sum -c --status -; then
@@ -73,7 +73,7 @@ fetch() {
     echo "downloading $name ($size bytes)"
     local try
     for try in 1 2 3 4 5 6 7 8 9 10; do
-        curl -fL --retry 5 --retry-delay 5 -C - -o "$path.part" "$base/$remote" && break
+        curl -fL --retry 5 --retry-delay 5 -C - -o "$path.part" "$url" && break
         sleep 5
     done
     mv "$path.part" "$path"
@@ -87,6 +87,13 @@ fetch "UD-Q8_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00002-of-00002.gguf"
     9186494fce5b6b12c1dd8a3dfc8ce05d28cc10bd8b6d5e82c95be21d1b286c26
 fetch "mmproj-F16.gguf" "mmproj-F16.gguf" 3339516384 \
     35d858593cc3a0e5a235e830a02a1aa01956e7f9ffc515475902eef2ae8776c0
+# The MTP draft head: ggml-org ships it as its own file, the Unsloth upload has none. The engine reads it beside the model
+# as mtp-<model file name>.gguf (mtp_beside in m5n.cu); the lab's run_server.sh defaults M5N_MTP=1.
+fetch "mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf" "mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf" 3530462432 \
+    36ce093d088dd22895b633231b15a126de621ebe18b4b9d68d5d222734b51b19 \
+    "https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/main/mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf"
+ln -sfn "mtp-NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf" \
+    "$models/mtp-NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf"
 
 key="$data/inference-key"
 if [ ! -f "$key" ]; then
