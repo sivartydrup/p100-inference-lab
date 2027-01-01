@@ -421,7 +421,7 @@ by the gateway.
 The host Xeon E5-2698 v4 has AVX2, FMA and BMI2 but no AVX-512, so the
 upstream `M5N_CPU` path stays off on an unpatched tree. The fork branch
 [`m5n-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-avx2)
-(commit `9f641ed8d4`, based on `4a598d5`) adds an AVX2 implementation of
+adds an AVX2 implementation of
 `engine-m5n/src/m5n_cpu.cpp`, built only with `AVX2=1` (the default build is
 unchanged AVX-512), and uses 9 threads a card for `M5N_CPU=auto` on an AVX2
 build (5 unchanged on AVX-512). The default `m5n_cpu.o` is byte-identical to
@@ -431,6 +431,16 @@ and keeps the experts on PCIe. The AVX2 startup self-test passed with
 applies cleanly to `4a598d5` and a clean worktree built with `AVX2=1`. It is
 deployed on production as `deploy/scream-m5n-avx2.patch` on top of the two
 lab patches.
+
+**Consolidated fork branch (2 January 2027):** branch `m5n-avx2` is now the
+single branch holding the full deployed engine tree: `4a598d5` + the AVX2
+commit (`9f641ed8d4`) + commit `e17b2d1483` (the `scream-m5n-unsloth.patch`
+and updated `scream-m5n-local.patch` changes: lab token cache, GENP suffix
+protocol and in-place id parsing, MTP defaults and `M5N_VRAM_FREE=512`,
+parallel embedding dequantisation, Q8_0 dense / `k_mvTs` / `__ldcs` paths).
+The 12 changed files on that branch are byte-identical to the production
+checkout on p100 (`ae39ca09…`, build id `4a598d5…-5c7ac22a12ff22f3`); the
+qhead experiment remains separate on `m5n-qhead` and is not deployed.
 
 Measured 1 January 2027 on the deployed production unit (GPU0+1 pair, PCIe
 x16 + x8) with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
