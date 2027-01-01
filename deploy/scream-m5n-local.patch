@@ -1,5 +1,5 @@
 diff --git a/engine-m5n/serve/m5n_server.py b/engine-m5n/serve/m5n_server.py
-index 1a8b895..2eb984e 100644
+index 6ddf76d..d0fdaa7 100644
 --- a/engine-m5n/serve/m5n_server.py
 +++ b/engine-m5n/serve/m5n_server.py
 @@ -200,17 +200,84 @@ def _pdeath():
@@ -173,27 +173,26 @@ index 1a8b895..2eb984e 100644
  TOK = Tok()
  
 diff --git a/engine-m5n/serve/run_server.sh b/engine-m5n/serve/run_server.sh
-index b82b519..6ff408d 100755
+index f6fe33c..603155c 100755
 --- a/engine-m5n/serve/run_server.sh
 +++ b/engine-m5n/serve/run_server.sh
-@@ -10,7 +10,11 @@ D=$(cd "$(dirname "$0")/.." && pwd)
+@@ -10,7 +10,10 @@ D=$(cd "$(dirname "$0")/.." && pwd)
  export M5N_CHUNK="${M5N_CHUNK:-4096}"
  export M5N_READ_POWER="${M5N_READ_POWER-}"
  # the MTP head's drafts, offered only when it is sure enough: the same answers, new code ~25 % faster (0: without it, 1.7 GB less RAM)
 -export M5N_MTP="${M5N_MTP:-1}"
-+# (upstream defaults this on since 27 Dec; the lab's Unsloth upload has no MTP tensors, so keep it off)
++# (lab: the Unsloth upload has no MTP tensors, so keep it off)
 +export M5N_MTP="${M5N_MTP:-0}"
-+# 27 Dec short-turn read (upstream default 7) leaves the next long request's decode ~12 % slower after a short turn
-+# (measured 29 Dec: edit_whole_file 190.6 -> 214.3 tok/s with M5N_SHORT=0; short_code 116.9 -> 120.1 tok/s); keep off
++# (lab: 27 Dec short-turn read left the next long request's decode ~12 % slower after a short turn; keep off)
 +export M5N_SHORT="${M5N_SHORT:-0}"
  # ... picked from the 65,536 most common tokens: a draft costs half as much (0: from the whole vocabulary; your own list: tools/mtp_tokens.py)
  export M5N_MTP_TOKENS="${M5N_MTP_TOKENS-$D/serve/mtp_tokens.bin}"
- # drafts from the conversation itself, checked in windows: the same answers, faster where a reply repeats the conversation (0: none)
+ # ... and as many as pay: what windows of 1 to 4 tokens cost on two P100 at the start, in ms (31 Dec 2026; the server measures the ones it uses, on any card)
 diff --git a/engine-m5n/src/m5n.cu b/engine-m5n/src/m5n.cu
-index e1ba87f..f503a15 100644
+index 83a5c48..5305445 100644
 --- a/engine-m5n/src/m5n.cu
 +++ b/engine-m5n/src/m5n.cu
-@@ -36,6 +36,7 @@
+@@ -48,6 +48,7 @@
  #include <algorithm>
  #include <atomic>
  #include <chrono>
@@ -201,7 +200,7 @@ index e1ba87f..f503a15 100644
  #include <cctype>
  #include <condition_variable>
  #include <cstdio>
-@@ -560,11 +561,117 @@ static Mat16 up16(Card& K, const std::vector<uint16_t>& h, int rows, int cols) {
+@@ -654,11 +655,117 @@ static Mat16 up16(Card& K, const std::vector<uint16_t>& h, int rows, int cols) {
  // 21 Dec: a dense matrix stacked by rows from parts of GGUF tensors (rows [r0, r0 + nr), columns [c0, c0 + nc) of each). All parts
  // Q8_0 (the re-upload): kept Q8_0 on the card as stored (q + s, k_mv3q's layout; ~half the bytes of BF16, the weights exact);
  // otherwise BF16 (the 5b23cec upload as is; M5N_Q8=0: Q8_0 rounded to BF16, #76's first way)
@@ -320,7 +319,7 @@ index e1ba87f..f503a15 100644
  static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
      bool q8 = g_q8;
      int64_t rows = 0;
-@@ -574,6 +681,39 @@ static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
+@@ -668,6 +775,39 @@ static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
          q8 = q8 && p.t->type == q4e::G_Q8_0 && p.c0 % 32 == 0 && p.nc % 32 == 0;
          rows += p.nr;
      }
@@ -360,7 +359,7 @@ index e1ba87f..f503a15 100644
      if (!q8) {
          std::vector<uint16_t> m;
          m.reserve((size_t) rows * cols);
-@@ -1129,6 +1269,13 @@ struct Engine {
+@@ -1355,6 +1495,13 @@ struct Engine {
          const size_t sh = (size_t) 4 * T * m.cols;
          if (!mvs || sh > 49152) return false;
          auto g = [&](int r, int b) { return (m.rows + b / 32 * r - 1) / (b / 32 * r); };
@@ -374,7 +373,7 @@ index e1ba87f..f503a15 100644
          if (mvs == 6 && (T == 1 ? m.rows > 16384 || m.rows == GROWS_C || m.rows == FDC || (m.rows == FSC && m.cols == N) || (m.rows == N && m.cols == GZ_C)
                                  : m.rows >= 2048 && m.cols <= N)) {
              if (m.rows > 32768) k_mvTg<T, 1><<<112, 512, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);   // (the head: 1298 / 1416 / 1294 -> 1062 / 1108 / 1192 us)
-@@ -1138,15 +1285,16 @@ struct Engine {
+@@ -1364,15 +1511,16 @@ struct Engine {
              const int r = m.rows, cl = m.cols;
              if (T == 1) {
                  if (r > 32768 || cl < 2048 || (r > 4096 && r < 8192)) return false;
@@ -400,7 +399,7 @@ index e1ba87f..f503a15 100644
          return true;
      }
      void mvq(Card& K, const Mat16& m, const float* x, float* y, int act, int acc, cudaStream_t s) {
-@@ -4755,6 +4903,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
+@@ -5809,6 +5957,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
      M.ctx = ctx;
      M.kvgrow = slots <= 0 && !(env("M5N_KVGROW") && atoi(env("M5N_KVGROW")) == 0);
      if (const char* v = env("M5N_Q8")) g_q8 = atoi(v) != 0;
@@ -411,10 +410,10 @@ index e1ba87f..f503a15 100644
      // Q4E_EXTRA_GGUF (set beside the model by main() when the file is there)
      const int nextn = M.g.has("nemochonk.nextn_predict_layers") ? (int) M.g.i("nemochonk.nextn_predict_layers") : 0;
 diff --git a/engine-m5n/src/m5n_kern.cuh b/engine-m5n/src/m5n_kern.cuh
-index 31d5cca..d1cc7c3 100644
+index fb0c318..6e4601c 100644
 --- a/engine-m5n/src/m5n_kern.cuh
 +++ b/engine-m5n/src/m5n_kern.cuh
-@@ -1098,7 +1098,7 @@ __global__ void __launch_bounds__(256) k_mv3(const uint16_t* __restrict__ W, int
+@@ -1105,7 +1105,7 @@ __global__ void __launch_bounds__(256) k_mv3(const uint16_t* __restrict__ W, int
          const float4 xa = __ldg(x4 + 2 * c), xb = __ldg(x4 + 2 * c + 1);
          uint4 q[RPW];
  #pragma unroll
@@ -424,10 +423,10 @@ index 31d5cca..d1cc7c3 100644
          for (int r = 0; r < RPW; ++r) {
              float t = s[r];
 diff --git a/engine-m5n/src/m5n_win.cuh b/engine-m5n/src/m5n_win.cuh
-index 3944f21..db9f2b3 100644
+index afd811e..1e86936 100644
 --- a/engine-m5n/src/m5n_win.cuh
 +++ b/engine-m5n/src/m5n_win.cuh
-@@ -48,7 +48,7 @@ __global__ void __launch_bounds__(256) k_mvT(const uint16_t* __restrict__ W, int
+@@ -49,7 +49,7 @@ __global__ void __launch_bounds__(256) k_mvT(const uint16_t* __restrict__ W, int
          }
  #pragma unroll
          for (int r = 0; r < RPW; ++r) {
@@ -436,7 +435,7 @@ index 3944f21..db9f2b3 100644
              const float w0 = __uint_as_float(q.x << 16), w1 = __uint_as_float(q.x & 0xffff0000u), w2 = __uint_as_float(q.y << 16),
                          w3 = __uint_as_float(q.y & 0xffff0000u), w4 = __uint_as_float(q.z << 16), w5 = __uint_as_float(q.z & 0xffff0000u),
                          w6 = __uint_as_float(q.w << 16), w7 = __uint_as_float(q.w & 0xffff0000u);
-@@ -302,7 +302,11 @@ __global__ void k_cnt_inc(unsigned* cnt) { cnt[0] += 1; }
+@@ -303,7 +303,11 @@ __global__ void k_cnt_inc(unsigned* cnt) { cnt[0] += 1; }
  // 21 Dec (night): k_mv3q / k_mvTq with the block's x staged in shared memory once (T vectors, a lane's 16 columns as four float4 a
  // row of nc16: consecutive lanes read consecutive float4, no bank conflicts), so the L1 / texture path carries only weights. The
  // same order (a lane's chunks of 16 columns, fmaf in column order, warp_sum's tree): the same bits. Shared: 4 T ncols bytes
@@ -449,7 +448,7 @@ index 3944f21..db9f2b3 100644
  __global__ void k_mvTs(const int8_t* __restrict__ Q, const uint16_t* __restrict__ S, int ncols, int nrows, const float* __restrict__ x,
                         int ldx, float* __restrict__ y, int ldy, int act, int acc) {
      extern __shared__ float xs[];
-@@ -326,10 +330,16 @@ __global__ void k_mvTs(const int8_t* __restrict__ Q, const uint16_t* __restrict_
+@@ -327,10 +331,16 @@ __global__ void k_mvTs(const int8_t* __restrict__ Q, const uint16_t* __restrict_
          float e[RPW], f[RPW];
  #pragma unroll
          for (int r = 0; r < RPW; ++r) {
