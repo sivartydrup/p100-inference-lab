@@ -12,7 +12,6 @@ Environment=M5N_BIN=/home/trav/inference/scream-m5n/engine-m5n/m5n
 Environment=M5N_TOK=/home/trav/inference/scream-m5n/engine-m5n/serve/m5n_tok
 Environment=M5N_READ_POWER=0
 Environment=M5N_Q8_W=1
-Environment=M5N_MTP=0
 Environment=M5N_SHORT=0
 Environment=M5N_VIS_THREADS=20
 Environment=LD_LIBRARY_PATH=/usr/local/cuda-12.8/lib64:/home/trav/inference/scream-m5n/llama.cpp/build-cpu/bin

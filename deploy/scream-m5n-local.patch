@@ -1,8 +1,8 @@
 diff --git a/engine-m5n/serve/m5n_server.py b/engine-m5n/serve/m5n_server.py
-index 6ddf76d..aec0ad4 100644
+index 15a1df4..ba6ee64 100644
 --- a/engine-m5n/serve/m5n_server.py
 +++ b/engine-m5n/serve/m5n_server.py
-@@ -43,6 +43,7 @@ import time
+@@ -44,6 +44,7 @@ import time
  import uuid
  import hashlib
  import tempfile
@@ -10,7 +10,7 @@ index 6ddf76d..aec0ad4 100644
  from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
  
  def ctx_arg(s):
-@@ -200,17 +201,94 @@ def _pdeath():
+@@ -209,17 +210,94 @@ def _pdeath():
  
  
  class Tok:
@@ -111,7 +111,7 @@ index 6ddf76d..aec0ad4 100644
          b = text.encode("utf-8")
          with self.lock:
              if self.p is None or self.p.poll() is not None:
-@@ -234,6 +312,83 @@ class Tok:
+@@ -243,6 +321,85 @@ class Tok:
              raise RuntimeError("m5n_tok: " + b" ".join(ans[:8]).decode("utf-8", "replace"))
          return len(ans) - 1, b",".join(ans[1:])   # (an m5n_tok built before 27 Dec)
  
@@ -158,11 +158,13 @@ index 6ddf76d..aec0ad4 100644
 +        (rid, nbase, suffix_csv) when the prompt extends a cached entry that was sent to the engine under rid: GENP sends only the suffix."""
 +        bos = bool(bos)
 +        if not text:
-+            return self._raw_csv(text, bos), None
++            n, csv = self._raw_csv(text, bos)
++            return n, csv, None
 +        with self.clk:
 +            self._cache_init()
 +            if bos and self.bos_text and text.startswith(self.bos_text):
-+                return self._raw_csv(text, bos), None
++                n, csv = self._raw_csv(text, bos)
++                return n, csv, None
 +            prompts = self.prompts
 +            for i in range(len(prompts) - 1, -1, -1):
 +                e = prompts[i]
@@ -195,7 +197,7 @@ index 6ddf76d..aec0ad4 100644
  
  TOK = Tok()
  
-@@ -421,9 +576,10 @@ VIS = None
+@@ -430,9 +587,10 @@ VIS = None
  def prompt_ids(text, pics):
      """The rendered prompt's token ids (how many, b"ID,ID,..."); with pictures also their bytes in prompt order and their keys (img_keys: a hash
      of each picture's bytes, so a later turn's prefix matches without its rows)
@@ -208,7 +210,7 @@ index 6ddf76d..aec0ad4 100644
      if VIS is None:
          raise ValueError("this server was started without --mmproj: no pictures")
      pieces = IMG_RE.split(text)
-@@ -458,11 +614,12 @@ def prompt_ids(text, pics):
+@@ -467,7 +625,7 @@ def prompt_ids(text, pics):
          cell = b"%d" % pad
      for at, count, post in spans:
          ids[at] = b",".join([cell] * count + [b"%d" % t for t in post])
@@ -217,13 +219,16 @@ index 6ddf76d..aec0ad4 100644
  
  # ------------------------------------------------------------------ the engine (q4e's line protocol)
  STATE = {"ready": False, "busy": False, "n_total": 0, "n_cache": 0, "n_done": 0, "n_decoded": 0, "requests": 0, "t_start": 0.0,
-          "info": ""}
+@@ -475,6 +633,7 @@ STATE = {"ready": False, "busy": False, "n_total": 0, "n_cache": 0, "n_done": 0,
+ TOTALS = {"prompt_tokens": 0, "prompt_seconds": 0.0, "cached_tokens": 0, "predicted": 0, "predicted_seconds": 0.0,
+          "draft_accepted": 0, "draft_offered": 0}
+ LOCK = threading.RLock()
 +RID_SEQ = itertools.count(1)   # a request id per engine request: the engine keeps its ids for GENP
- TOTALS = {"prompt_tokens": 0, "prompt_seconds": 0.0, "cached_tokens": 0, "predicted": 0, "predicted_seconds": 0.0}
- LOCK = threading.Lock()
  
-@@ -506,7 +663,8 @@ class Engine:
- ENGINE = None
+ # Speed-graph history, sampled server-side once a second. Decode is a 2 s sliding-window rate;
+ # prefill is the cumulative mean over newly read tokens, frozen while generating.
+@@ -735,7 +894,8 @@ ENGINE = None
+ WEB = None
  
  
 -def gen_line(ids, mx, body, emb=None, keys=None, img_pad=None):
@@ -232,7 +237,7 @@ index 6ddf76d..aec0ad4 100644
      kv = [f"img_keys={','.join(keys)}"] if emb else []
      if emb and img_pad not in (None, IMG_PAD):
          kv.append(f"img_pad={img_pad}")
-@@ -532,7 +690,16 @@ def gen_line(ids, mx, body, emb=None, keys=None, img_pad=None):
+@@ -761,7 +921,16 @@ def gen_line(ids, mx, body, emb=None, keys=None, img_pad=None):
      num("presence_penalty", "penalty_present")
      num("repeat_last_n", "penalty_last_n", int)
      num("seed", "seed", int)
@@ -250,7 +255,7 @@ index 6ddf76d..aec0ad4 100644
  
  
  # ------------------------------------------------------------------ the reply: reasoning, content, tool calls
-@@ -667,6 +834,7 @@ class ChatStream:
+@@ -935,6 +1104,7 @@ def render_monitor():
  
  class H(BaseHTTPRequestHandler):
      protocol_version = "HTTP/1.1"
@@ -258,7 +263,7 @@ index 6ddf76d..aec0ad4 100644
  
      def log_message(self, *a):
          pass
-@@ -758,7 +926,8 @@ class H(BaseHTTPRequestHandler):
+@@ -1032,7 +1202,8 @@ class H(BaseHTTPRequestHandler):
          try:
              tools = body.get("tools") if body.get("tool_choice") != "none" else None
              msgs, pics = take_images(body.get("messages") or [])
@@ -268,24 +273,26 @@ index 6ddf76d..aec0ad4 100644
          except jinja2.exceptions.TemplateError as ex:
              return self._send(400, {"error": {"message": f"chat template: {ex}"}})
          except ValueError as ex:
-@@ -802,7 +971,13 @@ class H(BaseHTTPRequestHandler):
-             STATE["requests"] += 1
+@@ -1084,9 +1255,15 @@ class H(BaseHTTPRequestHandler):
+                 WEB.begin(n_ids, mx)
              if used:
                  emb = VIS.embeddings(used, service)
--            ENGINE.send(gen_line(ids, mx, body, emb, keys, img_pad))
+-            line = gen_line(ids, mx, body, emb, keys, img_pad)
 +            rid = next(RID_SEQ)
 +            delta = pref if (pref is not None and not used and emb is None) else None
 +            full_line = gen_line(ids, mx, body, emb, keys, img_pad, rid=rid)
 +            genp = delta is not None
-+            ENGINE.send(gen_line(ids, mx, body, emb, keys, img_pad, rid=rid, delta=delta) if delta is not None else full_line)
++            line = gen_line(ids, mx, body, emb, keys, img_pad, rid=rid, delta=delta) if delta is not None else full_line
+             owed = True
+             ENGINE.send(line)
 +            if not used:
 +                TOK.mark_sent(prompt, rid)
-             sent = True
              pp = Parts()
              think, content, calls = [], [], []
-@@ -820,6 +995,12 @@ class H(BaseHTTPRequestHandler):
-                         if not stream:
-                             raise
+             out = []
+@@ -1095,6 +1272,12 @@ class H(BaseHTTPRequestHandler):
+                 if line is None:
+                     service()
                      continue
 +                if delta is not None and (line.startswith("ERR GENP: unknown base") or line.startswith("ERR GENP: nbase=")):
 +                    # the engine no longer keeps that base (more requests since): send the whole prompt
@@ -296,9 +303,9 @@ index 6ddf76d..aec0ad4 100644
                  if line.startswith("T "):
                      tok = int(line[2:])
                      out.append(tok)
-@@ -877,7 +1058,7 @@ class H(BaseHTTPRequestHandler):
-             TOTALS["predicted"] += n
-             TOTALS["predicted_seconds"] += decode_ms / 1000
+@@ -1152,7 +1335,7 @@ class H(BaseHTTPRequestHandler):
+             if WEB:
+                 WEB.completed(finish, timings, draft_acc, draft_off)
              print(f"m5n_server: request: prompt {n_ids} tokens ({reused} reused, {read} read in {prompt_ms / 1000:.1f} s), "
 -                  f"tokenize {1000 * t_tok:.0f} ms, {n} written in {decode_ms / 1000:.1f} s ({timings['predicted_per_second']:.1f} tok/s), "
 +                  f"tokenize {1000 * t_tok:.0f} ms{', GENP' if genp else ''}, {n} written in {decode_ms / 1000:.1f} s ({timings['predicted_per_second']:.1f} tok/s), "
@@ -306,7 +313,7 @@ index 6ddf76d..aec0ad4 100644
              if stream:
                  stream.event({}, finish, usage=usage, timings=timings)
 diff --git a/engine-m5n/serve/run_server.sh b/engine-m5n/serve/run_server.sh
-index f6fe33c..affd00d 100755
+index c986a60..b9a1aac 100755
 --- a/engine-m5n/serve/run_server.sh
 +++ b/engine-m5n/serve/run_server.sh
 @@ -10,7 +10,14 @@ D=$(cd "$(dirname "$0")/.." && pwd)
@@ -324,11 +331,21 @@ index f6fe33c..affd00d 100755
  # ... picked from the 65,536 most common tokens: a draft costs half as much (0: from the whole vocabulary; your own list: tools/mtp_tokens.py)
  export M5N_MTP_TOKENS="${M5N_MTP_TOKENS-$D/serve/mtp_tokens.bin}"
  # ... and as many as pay: what windows of 1 to 4 tokens cost on two P100 at the start, in ms (31 Dec 2026; the server measures the ones it uses, on any card)
+@@ -21,7 +28,8 @@ export Q4E_COUPLE="${Q4E_COUPLE:-1}"
+ export M5N_LOOKUP="${M5N_LOOKUP:-3}"
+ # the experts a window misses in VRAM are computed by the processor beside each card while the bus brings others: the same bits, no waiting (README.md, "How it works"). auto: five threads a card
+ # where every card has eight cores of its own and they know AVX-512, or six and the engine is built for AVX2; a number: that many; 0: they all go over PCIe, as before 31 Dec 2026
+-export M5N_CPU="${M5N_CPU:-auto}"
++# (lab: upstream auto uses 5 threads on this AVX2 build; 9 measured faster on edit decode with equal outputs)
++export M5N_CPU="${M5N_CPU:-9}"
+ # prompts are read in FP16 with short sums, 1.5x faster than FP32 with no loss we can measure; M5N_PF_HALF=0: in FP32 (README.md, "Reading in FP16 or FP32")
+ # auto: FP16 if the engine was built for sm_60, FP32 if not (a GP102 or GP104 runs FP16 at 1/64 of its FP32 rate)
+ export M5N_PF_HALF="${M5N_PF_HALF:-auto}"
 diff --git a/engine-m5n/src/m5n.cu b/engine-m5n/src/m5n.cu
-index 83a5c48..1569562 100644
+index 3278b4d..8d02b4f 100644
 --- a/engine-m5n/src/m5n.cu
 +++ b/engine-m5n/src/m5n.cu
-@@ -48,6 +48,7 @@
+@@ -54,6 +54,7 @@
  #include <algorithm>
  #include <atomic>
  #include <chrono>
@@ -336,7 +353,7 @@ index 83a5c48..1569562 100644
  #include <cctype>
  #include <condition_variable>
  #include <cstdio>
-@@ -654,11 +655,117 @@ static Mat16 up16(Card& K, const std::vector<uint16_t>& h, int rows, int cols) {
+@@ -664,11 +665,117 @@ static Mat16 up16(Card& K, const std::vector<uint16_t>& h, int rows, int cols) {
  // 21 Dec: a dense matrix stacked by rows from parts of GGUF tensors (rows [r0, r0 + nr), columns [c0, c0 + nc) of each). All parts
  // Q8_0 (the re-upload): kept Q8_0 on the card as stored (q + s, k_mv3q's layout; ~half the bytes of BF16, the weights exact);
  // otherwise BF16 (the 5b23cec upload as is; M5N_Q8=0: Q8_0 rounded to BF16, #76's first way)
@@ -455,7 +472,7 @@ index 83a5c48..1569562 100644
  static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
      bool q8 = g_q8;
      int64_t rows = 0;
-@@ -668,6 +775,39 @@ static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
+@@ -678,6 +785,39 @@ static Mat16 upmat(Card& K, const std::vector<Part>& ps) {
          q8 = q8 && p.t->type == q4e::G_Q8_0 && p.c0 % 32 == 0 && p.nc % 32 == 0;
          rows += p.nr;
      }
@@ -495,7 +512,7 @@ index 83a5c48..1569562 100644
      if (!q8) {
          std::vector<uint16_t> m;
          m.reserve((size_t) rows * cols);
-@@ -1355,6 +1495,13 @@ struct Engine {
+@@ -1376,6 +1516,13 @@ struct Engine {
          const size_t sh = (size_t) 4 * T * m.cols;
          if (!mvs || sh > 49152) return false;
          auto g = [&](int r, int b) { return (m.rows + b / 32 * r - 1) / (b / 32 * r); };
@@ -509,7 +526,7 @@ index 83a5c48..1569562 100644
          if (mvs == 6 && (T == 1 ? m.rows > 16384 || m.rows == GROWS_C || m.rows == FDC || (m.rows == FSC && m.cols == N) || (m.rows == N && m.cols == GZ_C)
                                  : m.rows >= 2048 && m.cols <= N)) {
              if (m.rows > 32768) k_mvTg<T, 1><<<112, 512, sh, s>>>(m.q, m.s, m.cols, m.rows, x, ldx, y, ldy, act, acc);   // (the head: 1298 / 1416 / 1294 -> 1062 / 1108 / 1192 us)
-@@ -1364,15 +1511,16 @@ struct Engine {
+@@ -1385,15 +1532,16 @@ struct Engine {
              const int r = m.rows, cl = m.cols;
              if (T == 1) {
                  if (r > 32768 || cl < 2048 || (r > 4096 && r < 8192)) return false;
@@ -535,7 +552,7 @@ index 83a5c48..1569562 100644
          return true;
      }
      void mvq(Card& K, const Mat16& m, const float* x, float* y, int act, int acc, cudaStream_t s) {
-@@ -4708,8 +4856,17 @@ struct Engine {
+@@ -4750,8 +4898,17 @@ struct Engine {
              hembG_n = (size_t) nk * TC;
              CK(cudaHostAlloc((void**) &hembG, hembG_n * N * 4, cudaHostAllocPortable));
          }
@@ -555,7 +572,7 @@ index 83a5c48..1569562 100644
          g_pool.both([&](int c) { group(c, p0, Ts, nk, head, layer_done, gs); });
          return head ? (am[0][0] >= am[1][0] ? f2i(am[0][1]) : f2i(am[1][1])) : -1;
      }
-@@ -4773,7 +4930,12 @@ struct Engine {
+@@ -4815,7 +4972,12 @@ struct Engine {
          M.emb_f32(tok, d);
      }
      void set_chunk_emb(const int* toks, int p0, int T) {
@@ -569,7 +586,7 @@ index 83a5c48..1569562 100644
      }
      // both cards read toks[0 .. T) at positions p0 ..; the next greedy token after the last (head) or -1
      int run_chunk(const int* toks, int p0, int T, bool head) {
-@@ -5809,6 +5971,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
+@@ -5960,6 +6122,9 @@ static void load_model(Model& M, int ctx, int slots, int nsnap, int chunk = 0, b
      M.ctx = ctx;
      M.kvgrow = slots <= 0 && !(env("M5N_KVGROW") && atoi(env("M5N_KVGROW")) == 0);
      if (const char* v = env("M5N_Q8")) g_q8 = atoi(v) != 0;
@@ -580,10 +597,10 @@ index 83a5c48..1569562 100644
      // Q4E_EXTRA_GGUF (set beside the model by main() when the file is there)
      const int nextn = M.g.has("nemochonk.nextn_predict_layers") ? (int) M.g.i("nemochonk.nextn_predict_layers") : 0;
 diff --git a/engine-m5n/src/m5n_kern.cuh b/engine-m5n/src/m5n_kern.cuh
-index fb0c318..6e4601c 100644
+index 8672759..ff1d913 100644
 --- a/engine-m5n/src/m5n_kern.cuh
 +++ b/engine-m5n/src/m5n_kern.cuh
-@@ -1105,7 +1105,7 @@ __global__ void __launch_bounds__(256) k_mv3(const uint16_t* __restrict__ W, int
+@@ -1152,7 +1152,7 @@ __global__ void __launch_bounds__(256) k_mv3(const uint16_t* __restrict__ W, int
          const float4 xa = __ldg(x4 + 2 * c), xb = __ldg(x4 + 2 * c + 1);
          uint4 q[RPW];
  #pragma unroll

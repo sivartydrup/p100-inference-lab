@@ -22,7 +22,7 @@ tokens for this alias.
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-ds4` at `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d` |
+| Pinned upstream checkout | `~/inference/scream-ds4` at `60811b04590bacb99dd10db60dc3b09c86c4d71e` |
 | Engine binary | `~/inference/scream-ds4/engine-ds4/ds41` (`MODEL=v41`) |
 | Tokenizer helper | `~/inference/scream-ds4/engine-ds4/serve/ds4_tok` |
 | llama.cpp helper build | `~/inference/llama-ds41` at `1d113fe07aaf9ab8cd2348b386df10c6df711374` |
@@ -36,6 +36,37 @@ The installed unit's `Description` still says `64K` and the profile directory
 is named `scream-ds41-64k`; both are historical names. The actual command uses
 `--alias scream-ds41-deepseek-v4.1-flash-512k` and `-c 524288`.
 
+## Engine update — 1 January 2027
+
+The pin moves from `dcf333f` to `60811b04590bacb99dd10db60dc3b09c86c4d71e`.
+Upstream's P100 kernels are unchanged. The cumulative update adds the
+30-31 December defaults (`DS4_XWORDS=1` host-memory exchange for machines
+without P2P, `DS4_EG_AHEAD=1` Engram read overlap, and 4 GiB conversation
+parking in RAM), the shared server repair so a reply that failed midway no
+longer leaves stale output for the next request, and the shared CUDA/glibc
+toolchain probe. Optional features that stay off in this profile:
+
+- `AVX2=1` enables CPU experts on non-VNNI processors, but upstream has not
+  tested it beside P100s and it makes greedy replies non-deterministic while
+  the CPU computes experts. The unit keeps `DS4_CPU_THREADS=0` and
+  `DS4_PF_SHARE=0`.
+- `NVCC_APPEND_FLAGS=-DDS4_V41X=1` enables V4.1 host KV, int8 index keys and
+  candidate lists for cards before Pascal; it is opt-in and not run here.
+
+`deploy/scream-ds4-low-effort.patch` still applies to `60811b0`, and the
+profile and unit do not change. To update an existing patched checkout:
+
+```bash
+git -C ~/inference/scream-ds4 apply --reverse "$PWD/deploy/scream-ds4-low-effort.patch"
+git -C ~/inference/scream-ds4 fetch origin 60811b04590bacb99dd10db60dc3b09c86c4d71e
+git -C ~/inference/scream-ds4 checkout --detach 60811b04590bacb99dd10db60dc3b09c86c4d71e
+git -C ~/inference/scream-ds4 apply "$PWD/deploy/scream-ds4-low-effort.patch"
+(cd ~/inference/scream-ds4 && \
+    MODEL=v41 ARCH=sm_60 PATH=/usr/local/cuda-12.8/bin:$PATH bash engine-ds4/build.sh)
+```
+
+Restart **Scream DS4 512K** from Engine services after the rebuild.
+
 ## Build and prepare
 
 The engine needs Linux, two PCIe Tesla P100 16 GB cards, CUDA 12.8, g++-13,
@@ -45,24 +76,25 @@ about 230 GiB of disk. Do not load another GPU engine at the same time.
 
 ```bash
 git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-ds4
-git -C ~/inference/scream-ds4 checkout --detach dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
+git -C ~/inference/scream-ds4 checkout --detach 60811b04590bacb99dd10db60dc3b09c86c4d71e
 git -C ~/inference/scream-ds4 apply \
     "$PWD/deploy/scream-ds4-low-effort.patch"
 (cd ~/inference/scream-ds4 && \
     MODEL=v41 ARCH=sm_60 PATH=/usr/local/cuda-12.8/bin:$PATH bash engine-ds4/build.sh)
 ```
 
-`engine-ds4/build.sh` checks the processor for AVX-512 VNNI. The host CPU
-(i7-5960X) has none, so the build prints a warning and leaves the CPU expert
-code out; the cards compute every expert. This matches the unit's
-`DS4_CPU_THREADS=0`. `VNNI=1` or `VNNI=0` forces a build for another machine.
+`engine-ds4/build.sh` checks the processor for AVX-512 VNNI. The host CPU has
+none, so the default build prints a warning and leaves the CPU expert code out;
+the cards compute every expert. This matches the unit's `DS4_CPU_THREADS=0`.
+`VNNI=1` or `VNNI=0` forces a build for another machine; `AVX2=1` is the new
+opt-in CPU-expert build described above.
 
 The tokenizer is built against llama.cpp `1d113fe07aaf9ab8cd2348b386df10c6df711374`
 as a shared library in `~/inference/llama-ds41/build/bin`; the engine's
 `serve/ds4_tok.cpp` links `-lllama -lggml -lggml-base` with that rpath.
 
 The model files are downloaded separately (see the upstream
-[engine-ds4 README](https://github.com/Megla123/Scream-P100/blob/dcf333f43ab7d66db6cfccdbd7c0276b69771a1d/engine-ds4/README.md)).
+[engine-ds4 README](https://github.com/Megla123/Scream-P100/blob/60811b04590bacb99dd10db60dc3b09c86c4d71e/engine-ds4/README.md)).
 `dspark.gguf` is produced from `dspark-DeepSeek-V4.1-Flash-1214-MXFP4.gguf`
 with `tools/dspark_to_gguf` and `tools/dspark_keep.txt`.
 
@@ -85,12 +117,14 @@ Loading takes several minutes and pins the expert tables; the unit has
 `MemorySwapMax=0`.
 
 `deploy/scream-ds4-low-effort.patch` is the host's local server change that
-maps `reasoning_effort=low` to a 20-token thinking budget. Upstream's AVX-512
-VNNI build fallback is in main as commit `5352b71`; the host builds without
-VNNI.
+maps `reasoning_effort=low` to a 20-token thinking budget. The host builds
+without AVX-512 VNNI and the unit keeps the CPU-expert paths disabled.
 
 Upstream reports 1,278 tok/s reading 16,384 new tokens and 42 tok/s writing
 with DSpark on its test machine (two P100 at 175 W, i9-10900X, 147 GB RAM).
-Those are upstream measurements; verify streaming, tool calls, reasoning and
-long-prompt recall through the authenticated gateway on this host before
-treating the profile as accepted.
+Those are upstream measurements. Host smoke test (2 January 2027): after
+rebuilding `60811b0`, `/health` returned 200, `/v1/models` listed
+`scream-ds41-deepseek-v4.1-flash-512k`, and authenticated non-streaming and
+streaming requests on port 8095 returned `4` and `[DONE]`. Tool calls,
+reasoning and long-prompt recall through the authenticated gateway on this
+host still require acceptance before treating the profile as accepted.

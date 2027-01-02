@@ -27,7 +27,7 @@ the CPU `m5n_vis` path.
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-m5n` at `4a598d5dc6ad301580410004aec8bd713bc29b39` |
+| Pinned upstream checkout | `~/inference/scream-m5n` at `60811b04590bacb99dd10db60dc3b09c86c4d71e` |
 | Engine binary | `~/inference/scream-m5n/engine-m5n/m5n` |
 | Tokenizer and picture encoder | `~/inference/scream-m5n/engine-m5n/serve/m5n_tok`, `m5n_vis` |
 | llama.cpp helper build | `~/inference/scream-m5n/llama.cpp` at `b8cf501a3b19f7c474770e1af8dc87d58af4f9de` |
@@ -50,38 +50,38 @@ pinned upstream tree: the server's prefix prompt/CSV token cache (including
 the bounded per-special-token piece cache for forked or edited prompts), the
 opt-in BF16-to-Q8_0 dense load (`M5N_Q8_W=1`), the `k_mvTs` all-rows-in-bounds
 kernel path, and `__ldcs` streaming weight loads. It also sets
-`run_server.sh`'s `M5N_MTP` default to 1 (the ggml-org MTP head is fetched
-beside the model), `M5N_VRAM_FREE=512` (the MTP head's weights cost ~105
-expert slots; this reserve buys 243 back), and `M5N_SHORT=0` because
-upstream's 27 December short-turn reader leaves the following long request's
-decode measurably slower on this upload. It adds the GENP suffix protocol to
-`q4e_serve.cpp` (in-place token-id parsing; the server sends only the appended
-token suffix when a prompt extends one already sent to the engine, with a
-full-prompt retry if the engine no longer holds the base), and parallelises
-the host token-embedding dequantisation of prompt groups. The unit enables
+`M5N_VRAM_FREE=512` (the MTP head's weights cost ~105 expert slots; this
+reserve buys 243 back) and `M5N_SHORT=0` because upstream's 27 December
+short-turn reader leaves the following long request's decode measurably slower
+on this upload. It adds the GENP suffix protocol to `q4e_serve.cpp`
+(in-place token-id parsing; the server sends only the appended token suffix
+when a prompt extends one already sent to the engine, with a full-prompt retry
+if the engine no longer holds the base), and parallelises the host
+token-embedding dequantisation of prompt groups. The unit enables
 `M5N_Q8_W=1`; because the Unsloth upload has BF16 dense matrices, this is
 where much of the writing speed comes from. The unit example leaves MTP and
 the VRAM reserve to `run_server.sh`.
 
-The pinned upstream tree also includes its 29–31 December M5N work:
+The pinned upstream tree includes the 29 December–1 January M5N work:
 404 Engine-style writing kernels, joined launches, batched window attention,
-private expert pages, the `M5N_COLD` expert-retention policy, and
-processor-computed missing experts (`M5N_CPU`). This host's Xeon E5-2698 v4
-has no AVX-512, so upstream's AVX-512 `M5N_CPU` path disables itself on this
-machine. `deploy/scream-m5n-avx2.patch` adds the opt-in AVX2 implementation
-from the fork branch
-[`m5n-avx2`](https://github.com/sivartydrup/Scream-P100/tree/m5n-avx2)
-(`AVX2=1` at build time; upstream default stays AVX-512), so the processor
-path runs here with 9 threads a card.
+private expert pages, the `M5N_COLD` expert-retention policy,
+processor-computed missing experts (`M5N_CPU`) with native AVX2 support, the
+monitor and optional Strata web UI, and the server drain fix. This host's
+Xeon E5-2698 v4 has no AVX-512, so the tree is built with `AVX2=1`.
+Upstream's `M5N_CPU=auto` uses 5 threads a card on an AVX2 build; the local
+patch defaults `M5N_CPU=9` because 9 threads measured faster on edit decode
+(272.2 vs 265.5 tok/s) with equal outputs. The former
+`deploy/scream-m5n-avx2.patch` is retired: upstream now implements the AVX2
+path itself.
 
 ## Prepare and deploy
 
 ```bash
 git clone https://github.com/Megla123/Scream-P100.git ~/inference/scream-m5n
-git -C ~/inference/scream-m5n checkout --detach 4a598d5dc6ad301580410004aec8bd713bc29b39
+git -C ~/inference/scream-m5n checkout --detach 60811b04590bacb99dd10db60dc3b09c86c4d71e
 mkdir -p ~/inference/scream-m5n-lab-install
 cp deploy/prepare-m5n.sh deploy/scream-m5n-unsloth.patch \
-   deploy/scream-m5n-local.patch deploy/scream-m5n-avx2.patch \
+   deploy/scream-m5n-local.patch \
    deploy/p100-lab-scream-m5n.service.example \
    deploy/install-m5n-host.py deploy/engine-agent/m5n-256k.profile.json \
    ~/inference/scream-m5n-lab-install/
@@ -90,7 +90,7 @@ cp ~/inference/scream-m5n-lab-install/p100-lab-scream-m5n.service.example \
    ~/.config/systemd/user/p100-lab-scream-m5n.service
 ```
 
-Preparation applies all three patches, builds `engine-m5n` with `AVX2=1`, pins and builds
+Preparation applies both patches, builds `engine-m5n` with `AVX2=1`, pins and builds
 llama.cpp for the CPU tokenizer/vision helpers (the 27 December `m5n_tok`
 uses `std::thread`, so its compile line adds `-pthread`), downloads and
 verifies the unsloth shards and projector plus ggml-org's MTP head
@@ -103,16 +103,16 @@ disk for the model files and 64 GB of RAM while the engine is loaded.
 `~/.m5n-build-id` inside the checkout and rebuilds `m5n` when they change.
 
 To move an existing 1M installation to a newer pinned upstream revision, back
-up the checkout's local changes and unit, stage the updated
-`prepare-m5n.sh`, all three patches and the unit example as above, then:
+up the checkout's local changes and unit, stage the updated `prepare-m5n.sh`,
+both patches and the unit example as above, then:
 
 ```bash
-git -C ~/inference/scream-m5n fetch origin 4a598d5dc6ad301580410004aec8bd713bc29b39
-git -C ~/inference/scream-m5n checkout --detach 4a598d5dc6ad301580410004aec8bd713bc29b39
+git -C ~/inference/scream-m5n fetch origin 60811b04590bacb99dd10db60dc3b09c86c4d71e
+git -C ~/inference/scream-m5n checkout --detach 60811b04590bacb99dd10db60dc3b09c86c4d71e
 bash ~/inference/scream-m5n-lab-install/prepare-m5n.sh
 ```
 
-`prepare-m5n.sh` re-applies all three patches, sees the changed build id in
+`prepare-m5n.sh` re-applies both patches, sees the changed build id in
 `~/.m5n-build-id`, rebuilds `m5n`, and recompiles `m5n_tok` with `-pthread`
 (for the 27 December tokenizer cache). If the unit file changes, install the
 new unit and run `deploy/update-m5n-metadata.py` as root so the sealed agent
@@ -428,9 +428,10 @@ build (5 unchanged on AVX-512). The default `m5n_cpu.o` is byte-identical to
 upstream with g++-13, and on this host the default build logs `no AVX-512`
 and keeps the experts on PCIe. The AVX2 startup self-test passed with
 30,720 of 30,720 numbers matching each card's bits on every run. The patch
-applies cleanly to `4a598d5` and a clean worktree built with `AVX2=1`. It is
+applies cleanly to `4a598d5` and a clean worktree built with `AVX2=1`. It was
 deployed on production as `deploy/scream-m5n-avx2.patch` on top of the two
-lab patches.
+lab patches until 2 January 2027, when upstream 60811b0's native AVX2 support
+replaced it and the patch was removed (see Port to 60811b0 below).
 
 **Fork branches (2 January 2027):** `m5n-avx2` is back to its AVX2-only
 commit (`9f641ed8d4` on `4a598d5`); the extra consolidated commit was
@@ -445,9 +446,10 @@ not carry the previously deployed AVX2 patch, tokenizer/Q8_0 lab patch, or
 `/v1/models` status patch. Its engine builds on p100 (sha256
 `c2f21a90…`); a transient server off that tree loaded the MTP head and logged
 `GENP` for both an identical prompt and an extended conversation (778 reused
-+ 202 suffix read), with production restored active afterwards. The deployed
-production build still comes from `4a598d5` plus the three lab patches
-(`ae39ca09…`); qhead stays separate on `m5n-qhead`.
++ 202 suffix read), with production restored active afterwards. At the time of
+those 1 January measurements the deployed production build came from
+`4a598d5` plus the three lab patches (`ae39ca09…`); it was superseded by
+`60811b0` below. qhead stays separate on `m5n-qhead`.
 
 Measured 1 January 2027 on the deployed production unit (GPU0+1 pair, PCIe
 x16 + x8) with the 1M profile, `M5N_Q8_W=1`, `M5N_MTP=0`, `M5N_SHORT=0`,
@@ -485,7 +487,7 @@ The one-run tuning screen showed 5 threads a card was too few (edit decode
 one). `M5N_CPU_SLOW=0` and `M5N_CPU_BUS=0` raised 34k reply decode to
 74.6–78.2 tok/s in the screen, with tool decode 128.6–129.2 tok/s and suite
 wall 45.66–45.85 s, within noise of the defaults; they remain optional knobs.
-**Production deployment (1 January 2027):** `deploy/scream-m5n-avx2.patch` is
+**Production deployment (1 January 2027):** `deploy/scream-m5n-avx2.patch` was
 applied on the production checkout and the engine rebuilt with `AVX2=1`
 (`M5N_CPU AVX2`); `engine-m5n/m5n` SHA-256
 `76e599bfbede583c36cb16b09dfcaa5ecd88edfed5e704eca40911de65e29eeb`, build id
@@ -496,7 +498,67 @@ On restart both cards' CPU self-tests passed (111 and 128 us a half, 9 threads,
 reported `loaded`, and the gateway advertised it available. A full three-load
 benchmark of the deployed production unit then confirmed the figures above
 and matched all baseline hashes; the service was left freshly restarted,
-active, `loaded`, and advertised available by the gateway.
+active, `loaded`, and advertised available by the gateway. This AVX2 patch
+was retired on 2 January 2027 in favour of upstream's native AVX2 support.
+
+## Port to 60811b0 (upstream 1 January 2027; deployed 2 January 2027)
+
+Production runs upstream `60811b04590bacb99dd10db60dc3b09c86c4d71e` with two
+patches (`scream-m5n-unsloth.patch`, `scream-m5n-local.patch`), built with
+`AVX2=1`. `scream-m5n-avx2.patch` is retired and removed: upstream 60811b0
+includes its own AVX2 implementation, and `M5N_CPU=9` in the local
+`run_server.sh` keeps the 9-thread setting this host measured faster than
+upstream's auto (5 threads). Upstream 60811b0 also includes the MTP default,
+monitor and Strata web UI, the server drain fix, and the shared build probe.
+
+Measured 2 January 2027 on `p100-inference-server` with the 1M profile and
+fresh engine loads per run (three runs per stage; two for auto threads). The
+frozen coding suite is the same as below (`--nonce upgrade-v1`, 34,013-token
+read). Baseline is the previous production `4a598d5` plus its three patches;
+unpatched 60811b0 ran with the same lab settings (`M5N_CPU=9`, `M5N_SHORT=0`)
+and upstream's default `M5N_VRAM_FREE=900`, while patched 60811b0 used the
+lab default `512` (tuned for the Q8_0 dense weights).
+
+| Test (tok/s unless noted) | Baseline `4a598d5` + 3 patches, 9 threads | 60811b0 unpatched, 9 threads | 60811b0 + 2 lab patches, 9 threads | 60811b0 + 2 lab patches, auto 5 threads |
+|---|---:|---:|---:|---:|
+| Dense weights / expert slots per card | 2.64 GiB / 7,814 | 4.58 GiB / 6,282 | **2.64 GiB / 7,814** | 2.64 GiB / 7,814 |
+| Short code, greedy decode | **172.4** | 87.1 | 168.0 | 169.3 |
+| Short code, sampled decode | 191.5 | 100.7 | **191.5** | 190.1 |
+| Edit whole file, prefill | 767.5 | 626.2 | **770.0** | 769.1 |
+| Edit whole file, decode | 271.8 | 143.2 | **272.2** | 265.5 |
+| Edit tool, total wall (s) | 4.21 | 7.20 | **4.15** | 4.19 |
+| 34k read, prefill | **1,809.5** | 1,750.4 | 1,807.3 | 1,807.2 |
+| 34k read, reply decode | **82.9** | 48.2 | 80.7 | 80.3 |
+| Cached short follow-up wall (s) | 0.73 | 1.30 | **0.72** | 0.73 |
+| 4k follow-up, prefill | 1,202.1 | 1,125.7 | **1,249.8** | 1,216.4 |
+| 4k follow-up, decode | 85.5 | 49.8 | **86.1** | 85.2 |
+| Benchmark suite wall (s) | 43.07 | 58.21 | **42.92** | 43.24 |
+
+**Patch verdict:** the local patch is still needed. Without it, the Unsloth
+upload's BF16 dense weights double to 4.58 GiB and 1,532 fewer expert slots
+fit, cutting short-code decode from 168.0 to 87.1 tok/s and edit decode from
+272.2 to 143.2 tok/s, while the cached short follow-up grows from 0.72 to
+1.30 s and suite wall from 42.9 to 58.2 s. The unsloth status patch is also
+still needed: upstream 60811b0 `/v1/models` still omits `status`. The AVX2
+patch is not needed: upstream now implements AVX2 (its `auto` uses 5 threads);
+the local patch keeps 9 threads, which measured 2.5 % faster on edit decode
+and 0.7 % faster on suite wall.
+
+All deterministic content/reasoning hashes matched between old production and
+patched 60811b0, and both edit compile/run checks passed. Unpatched 60811b0
+changed the short-code and cached-follow-up hashes (BF16 dense weights versus
+the Q8_0 path); whole-file edit and 34k-read hashes matched.
+
+**Deployment (2 January 2027):** checkout `60811b0` with the unsloth and local
+patches, build id `60811b04590bacb99dd10db60dc3b09c86c4d71e-8889b3307bba163c`,
+engine sha256 `c272863cb3f77d5df9f9b67a0bd754834b5ab1f503dc9cd9ebc48c6988352f1e`.
+The previous `4a598d5` build, patches and unit are backed up at
+`~/inference/scream-m5n-prod-backup-20270102`; service is active and the
+gateway advertises the model available. Direct smoke on the production service
+passed `/health`, `/v1/models` (`loaded`), non-streaming chat (`4`) and
+streaming (`[DONE]`), and both cards passed the `30720 of 30720` CPU self-test.
+The local patch's `run_server.sh` defaults `M5N_CPU=9`, `M5N_SHORT=0` and
+`M5N_VRAM_FREE=512`; the unit example no longer sets `M5N_MTP=0`.
 
 ## Upgrade to 5d92a633 (29 December 2026)
 

@@ -17,16 +17,16 @@ command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || {
     echo "ffmpeg and ffprobe are required in PATH (install the ffmpeg package) for WebP images" >&2
     exit 1
 }
-test "$(git rev-parse HEAD)" = 4a598d5dc6ad301580410004aec8bd713bc29b39
-for patch in scream-m5n-unsloth.patch scream-m5n-local.patch scream-m5n-avx2.patch; do
+test "$(git rev-parse HEAD)" = 60811b04590bacb99dd10db60dc3b09c86c4d71e
+for patch in scream-m5n-unsloth.patch scream-m5n-local.patch; do
     if ! git apply --reverse --check "$deploy_dir/$patch" 2>/dev/null; then
         git apply "$deploy_dir/$patch"
     fi
 done
-build_id="$(git rev-parse HEAD)-$(cat "$deploy_dir/scream-m5n-unsloth.patch" "$deploy_dir/scream-m5n-local.patch" "$deploy_dir/scream-m5n-avx2.patch" | sha256sum | cut -c1-16)"
+build_id="$(git rev-parse HEAD)-$(cat "$deploy_dir/scream-m5n-unsloth.patch" "$deploy_dir/scream-m5n-local.patch" | sha256sum | cut -c1-16)"
 stamp="$release/.m5n-build-id"
 if [ ! -x engine-m5n/m5n ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$build_id" ]; then
-    # the lab host has no AVX-512; the upstream default stays AVX-512 and AVX2 is opt-in
+    # the lab host has no AVX-512; build upstream's native AVX2 path
     AVX2=1 bash engine-m5n/build.sh
     printf '%s\n' "$build_id" > "$stamp"
 fi

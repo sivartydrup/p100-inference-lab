@@ -1,8 +1,9 @@
 #!/bin/bash
 # Run as the inference user after cloning the pinned upstream revision.
-# Builds engine-mg and its llama.cpp CPU tokenizer and picture helpers,
-# downloads Meta's Muse Glimmer 1.5 GGUF and picture projector, and writes the
-# private profile.
+# Builds engine-mg (rebuilding when the pinned commit or readiness patch
+# changes) and its llama.cpp CPU tokenizer and picture helpers, downloads
+# Meta's Muse Glimmer 1.5 GGUF and picture projector, and writes the private
+# profile.
 set -euo pipefail
 deploy_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 release="$HOME/inference/scream-mg"
@@ -13,12 +14,15 @@ export PATH="/usr/local/cuda-12.8/bin:$PATH"
 export CUDA=/usr/local/cuda-12.8
 
 cd "$release"
-test "$(git rev-parse HEAD)" = dcf333f43ab7d66db6cfccdbd7c0276b69771a1d
+test "$(git rev-parse HEAD)" = 60811b04590bacb99dd10db60dc3b09c86c4d71e
 if ! git apply --reverse --check "$deploy_dir/scream-mg-ready.patch" 2>/dev/null; then
     git apply "$deploy_dir/scream-mg-ready.patch"
 fi
-if [ ! -x engine-mg/mg ]; then
+build_id="$(git rev-parse HEAD)-$(sha256sum "$deploy_dir/scream-mg-ready.patch" | cut -c1-16)"
+stamp="$release/.mg-build-id"
+if [ ! -x engine-mg/mg ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$build_id" ]; then
     bash engine-mg/build.sh
+    printf '%s\n' "$build_id" > "$stamp"
 fi
 
 if [ ! -d "$llama/.git" ]; then

@@ -31,7 +31,7 @@ against llama.cpp not yet measured for UD-Q2_K_XL).
 
 | Item | Path |
 |---|---|
-| Pinned upstream checkout | `~/inference/scream-q4e` at `dcf333f43ab7d66db6cfccdbd7c0276b69771a1d` |
+| Pinned upstream checkout | `~/inference/scream-q4e` at `60811b04590bacb99dd10db60dc3b09c86c4d71e` |
 | q4e binary | `~/inference/scream-q4e/engine-q4e/build/q4e` |
 | Profile directory | `~/inference/scream-q4e-768k` |
 | Profiles | `profile.json` (four chats) and `profile-one.json` (one chat) |
@@ -45,6 +45,37 @@ different checkout revision, runs the upstream `setup.sh --engine q4e
 --quant q4_k_xl` (which downloads and checks any missing UD-Q4_K_XL shards
 and projector), creates the private key and sets the profile's model ID,
 port 8092 and API key. It does not start or stop the running engine.
+
+## Engine update — 1 January 2027
+
+The pin moves from `dcf333f` to `60811b04590bacb99dd10db60dc3b09c86c4d71e`,
+combining upstream's 30 December, 31 December and 1 January work. This adds
+the 404 Engine writing kernels, GPU picture encoding via `q4e_vis`, shared
+system-prompt pinning (`auto_pin`), prompt-end checkpoints, and the 31 December
+read change (which can alter greedy wording compared with 30 December builds).
+The 1 January release keeps replies identical to the 31 December build and
+adds:
+
+- faster prompt reading: 2,032 → 2,173 tok/s on 38.8k tokens with one chat
+  (2,036 four-chat), enabled automatically after a rebuild;
+- faster writing: code edits 356/360 → **420/426 tok/s**, new code
+  312 → **324**, two/four fresh answers 243/274 → **285/331**, two/four edits
+  326/333 → **363/371**, and writing after a 38.8k read 213 → **232** one-chat
+  (209 → **221** four-chat);
+- more room on the cards: 145,696 conversation tokens in the one-chat config
+  instead of 85,000 (four-chat: 52,548 instead of 33,184);
+- new profile settings: `--lookup 4`, seven added `Q4E_ON` kernels
+  (`gidle,a3f,lidx,lline,qtop,mleap,mnoise`), `Q4E_DRAFT_DYN=64`, and
+  `Q4E_BATCH_RATE=1` / `Q4E_BATCH_CHAIN_MS=0.7` for the four-chat profile;
+- a Q4_0 n-gram table reader, a load-time refusal for unsupported table
+  types, and Agnes 3.1 Flash support. This profile continues to serve Qwen4
+  UD-Q4_K_XL.
+
+`deploy/prepare-q4e.sh` rebuilds q4e and `q4e_vis` when the checkout changes,
+backs up any pre-1 January `profile.json` and `profile-one.json` to a private
+`profile-backup-*` directory, and reruns `setup.sh` to generate both profiles
+with the new settings. Old profiles keep working with the old writing speed,
+but do not receive the new writing throughput.
 
 ## Engine update — 23 December 2026
 
@@ -100,7 +131,9 @@ conversations; the unit is bounded at 64G, as upstream requires 64 GB of
 RAM. The model and projector expose text, images and reasoning through the
 Strata server API.
 
-Verification on this host is limited to discovery and startup: an
-authenticated gateway request, streaming text and an image request are
-required before treating the profile as accepted. Measured expectations
-and limitations are in the upstream [Q4E guide](https://github.com/Megla123/Scream-P100/blob/dcf333f43ab7d66db6cfccdbd7c0276b69771a1d/docs/Q4E.md).
+Host smoke test (2 January 2027): after updating to `60811b0`, `/health`
+returned 200, `/v1/models` reported `loaded`, and authenticated non-streaming
+and streaming requests on port 8092 returned `4` and `[DONE]`. Gateway routing,
+image input, tool calls and long-prompt recall remain untested before treating
+the profile as accepted. Measured expectations and limitations are in the
+upstream [Q4E guide](https://github.com/Megla123/Scream-P100/blob/60811b04590bacb99dd10db60dc3b09c86c4d71e/docs/Q4E.md).

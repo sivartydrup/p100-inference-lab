@@ -126,9 +126,11 @@ the same procedure as Scream. The launcher accepts inline image data URLs.
 The separate [Qwen4 35B A3B 768K on Scream Q4E](QWEN4_Q4E.md) profile uses the
 upstream `q4e` engine on its own checkout and service unit. Its engine ID is
 `scream-q4e`, its gateway model ID is `scream-q4e-qwen4-35b-a3b-768k`, and it
-serves UD-Q4_K_XL at 786,432 tokens with embedded MTP and CPU image input.
-Upstream main adds the `k_gemm3` faster read path (enabled by default) and
-IQ3_XXS gate/up expert support for UD-Q2_K_XL.
+serves UD-Q4_K_XL at 786,432 tokens with embedded MTP and image input encoded
+on the cards (`q4e_vis`, with the CPU encoder as fallback). Upstream main now
+uses q4e's 1 January 2027 read and writing settings (244 tok/s fresh, 324 new
+code, 420/426 edits and 2,173 tok/s reading 38.8k at 125 W), and preparation
+regenerates both profiles with those settings.
 
 ## DeepSeek V4.1 Flash on Scream DS4.1
 
@@ -137,8 +139,9 @@ uses the upstream `engine-ds4` on its own checkout and service unit. Its engine
 ID is `scream-ds41`, its gateway model ID is
 `scream-ds41-deepseek-v4.1-flash-512k`, and it serves the ISTA-DASLab GSQ-RCO
 IQ1_M shards plus the Engram table at 524,288 tokens with reasoning and text
-only. The upstream engine is a test build; see [DS4.md](DS4.md) for the
-host layout, limits and the AVX-512 VNNI build behavior.
+only. The pin to upstream `60811b0` adds the failed-reply server repair while
+keeping the P100 kernels; see [DS4.md](DS4.md) for the host layout, limits and
+the CPU-expert build behavior.
 
 ## Muse Glimmer 1.5 on Scream MG
 
@@ -149,7 +152,10 @@ full 1,048,576-token context on the cards. Upstream main adds `--mmproj`
 pictures (CPU or a third CUDA device) and a `/monitor` page. The installed
 host profile passes the Glimmer projector
 `mmproj-Muse-Glimmer-1.5-30B-INT4.gguf` and declares `vision: true`; pictures
-are encoded on the CPU because the host has no third GPU.
+are encoded on the CPU because the host has no third GPU. Upstream `60811b0`
+also adds same-instruction snapshot reuse, compact Q4_K weights (0.43 GiB/card
+less), faster DFlash 2 prompt injection and the failed-reply server repair;
+writing is 100 tok/s and edits 196 tok/s upstream.
 
 ## Mistral 5 Nano on Scream M5N
 
